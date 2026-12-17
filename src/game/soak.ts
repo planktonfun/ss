@@ -1,0 +1,186 @@
+import { formatHexHash } from './fixed';
+import { checkIntegerInvariants } from './qa';
+import { createInitialState, hashState, stepSimulationInPlace } from './sim';
+import { buildBotTape, ReplayTape } from './replay';
+import { COURSES } from './courses';
+
+export interface LevelSoakReport {
+  courseId: number;
+  number: string;
+  name: string;
+  difficulty: string;
+  passed: boolean;
+  fullClearCaptured: boolean;
+  seedBase: number;
+  firstSeed: number;
+  lastSeed: number;
+  targetTicks: number;
+  ticksRun: number;
+  runsCompleted: number;
+  victories: number;
+  totalClutches: number;
+  peakScore: number;
+  finalHash: string;
+  bestTape: ReplayTape;
+}
+
+export interface SoakReport {
+  runId: number;
+  seedBase: number;
+  generatedAt: number;
+  passed: boolean;
+  totalTicks: number;
+  durationMs: number;
+  ticksPerSec: number;
+  runsCompleted: number;
+  victories: number;
+  totalClutches: number;
+  peakScore: number;
+  finalHash: string;
+  bestTape: ReplayTape;
+  levels: LevelSoakReport[];
+}
+
+let soakRunCounter = 0;
+
+function isBetterSoakTape(candidate: ReplayTape, current: ReplayTape | null): boolean {
+  if (current === null) return true;
+  // Always prefer a complete start-to-finish clear over an incomplete/defeated run
+  if (candidate.victory !== current.victory) return candidate.victory;
+  return candidate.score >= current.score;
+}
+
+/**
+ * Runs full start-to-finish deterministic soak runs across EVERY course (LV01–LV05).
+ * Individual runs are never truncated by the remaining tick budget, and every level
+ * requires at least one verified start-to-finish VICTORY replay to pass.
+ */
+export function runEnduranceSoak(ticksPerCourse = 3600, seedBaseOverride?: number): SoakReport {
+  const t0 = performance.now();
+  // Every invocation gets a fresh seed base so pressing SOAK again regenerates
+  // genuinely new runs instead of replaying byte-identical tapes. The simulated
+  // runs themselves remain fully deterministic for a given seed.
+  soakRunCounter += 1;
+  const runId = soakRunCounter;
+  const generatedAt = Date.now();
+  const rawSeedBase =
+    seedBaseOverride ??
+    (generatedAt ^ Math.imul(runId + 1, 2654435761) ^ Math.floor(performance.now() * 7919));
+  const seedBase = 1000 + (Math.abs(Math.trunc(rawSeedBase)) % 880000);
+  const levels: LevelSoakReport[] = [];
+  let totalTicks = 0;
+  let runsCompleted = 0;
+  let victories = 0;
+  let totalClutches = 0;
+  let peakScore = 0;
+  let bestTape: ReplayTape | null = null;
+  let passed = true;
+
+  let courseIndex = 0;
+  for (const course of COURSES) {
+    const levelStart = performance.now();
+    const maxRunTicks = course.id === 8 ? 3200 : 2200;
+    const maxAttempts = Math.max(24, Math.ceil(ticksPerCourse / 250) + 12);
+    let remaining = ticksPerCourse;
+    let seed = seedBase + courseIndex * 10007;
+    courseIndex += 1;
+    const firstSeed = seed;
+    let lastSeed = seed;
+    let ticksRun = 0;
+    let levelRuns = 0;
+    let levelWins = 0;
+    let levelClutches = 0;
+    let levelOk = true;
+    let levelBest: ReplayTape | null = null;
+
+    while ((remaining > 0 || levelWins === 0) && levelRuns < maxAttempts) {
+      lastSeed = seed;
+      const label = `SOAK · ${course.name.toUpperCase()} · ${seed}`;
+      const tape = buildBotTape(seed, maxRunTicks, label, 'qa', course.id);
+      if (tape.victory) {
+        tape.label = `CLEAR · ${course.name.toUpperCase()} · ${seed}`;
+      }
+      const state = createInitialState(seed, course.id);
+
+      for (let i = 0; i < tape.inputs.length; i++) {
+        stepSimulationInPlace(state, tape.inputs[i], false);
+        if (!checkIntegerInvariants(state)) levelOk = false;
+        const cp = tape.checkpoints[state.tick];
+        if (cp !== undefined && hashState(state) !== cp) levelOk = false;
+      }
+
+      if (hashState(state) !== tape.finalHash) levelOk = false;
+      if (state.clutches.length !== tape.clutchMoments.length) levelOk = false;
+      if (tape.victory) levelWins += 1;
+      levelClutches += tape.clutchMoments.length;
+      if (isBetterSoakTape(tape, levelBest)) {
+        levelBest = tape;
+      }
+
+      // Count both the recorded bot pass and the independent verification pass.
+      ticksRun += tape.finalTick * 2;
+      remaining -= Math.max(1, tape.finalTick);
+      levelRuns += 1;
+      seed += 137;
+    }
+
+    const fullClearCaptured = levelBest !== null && levelBest.victory;
+    if (!fullClearCaptured) levelOk = false;
+    const levelPeak = levelBest ? levelBest.score : 0;
+
+    if (!levelOk) passed = false;
+    totalTicks += ticksRun;
+    runsCompleted += levelRuns;
+    victories += levelWins;
+    totalClutches += levelClutches;
+    if (levelBest && isBetterSoakTape(levelBest, bestTape)) {
+      bestTape = levelBest;
+      peakScore = levelBest.score;
+    }
+
+    levels.push({
+      courseId: course.id,
+      number: course.number,
+      name: course.name,
+      difficulty: course.difficulty,
+      passed: levelOk,
+      fullClearCaptured,
+      seedBase,
+      firstSeed,
+      lastSeed,
+      targetTicks: ticksPerCourse,
+      ticksRun,
+      runsCompleted: levelRuns,
+      victories: levelWins,
+      totalClutches: levelClutches,
+      peakScore: levelPeak,
+      finalHash: formatHexHash(levelBest!.finalHash),
+      bestTape: levelBest!,
+    });
+
+    // eslint-disable-next-line no-console
+    console.info(
+      `[SOAK] LV${course.number} ${course.name}: ${levelOk ? 'PASS' : 'FAIL'} · ${ticksRun} ticks · ${(performance.now() - levelStart).toFixed(1)}ms · ${levelWins}/${levelRuns} clears · best=${fullClearCaptured ? `CLEAR ${levelBest!.finalTick}T` : 'INCOMPLETE'}`
+    );
+  }
+
+  const durationMs = performance.now() - t0;
+  const ticksPerSec = Math.round((totalTicks / Math.max(0.1, durationMs)) * 1000);
+
+  return {
+    runId,
+    seedBase,
+    generatedAt,
+    passed,
+    totalTicks,
+    durationMs,
+    ticksPerSec,
+    runsCompleted,
+    victories,
+    totalClutches,
+    peakScore,
+    finalHash: formatHexHash(bestTape!.finalHash),
+    bestTape: bestTape!,
+    levels,
+  };
+}

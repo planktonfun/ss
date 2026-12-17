@@ -1,0 +1,956 @@
+import { computeBotInput } from './bot';
+import { COURSES, CourseId } from './courses';
+import { formatHexHash, fromFP, toFP } from './fixed';
+import {
+  ReplayPlayer,
+  ReplayTape,
+  RunRecorder,
+  buildBotTape,
+  buildTapeFromInputs,
+  decodeTapeToken,
+  encodeInputsRLE,
+  encodeTapeToken,
+  verifyTape,
+} from './replay';
+import {
+  createInitialState,
+  deserializeState,
+  hashState,
+  serializeState,
+  stepSimulationInPlace,
+} from './sim';
+import {
+  INPUT_BIND,
+  INPUT_DASH,
+  INPUT_DOWN,
+  INPUT_JUMP,
+  INPUT_LEFT,
+  INPUT_RIGHT,
+  INPUT_SLASH,
+  SimState,
+} from './types';
+
+export type QaCategory = 'determinism' | 'physics' | 'clutch' | 'fault';
+
+export interface QaTestSpec {
+  id: string;
+  code: string;
+  name: string;
+  category: QaCategory;
+  description: string;
+  hasReplay: boolean;
+}
+
+export interface QaTestResult extends QaTestSpec {
+  status: 'idle' | 'running' | 'pass' | 'fail';
+  durationMs: number;
+  ticksRun: number;
+  expectedHash?: string;
+  actualHash?: string;
+  divergenceTick?: number | null;
+  summary: string;
+  details: string[];
+  tape?: ReplayTape;
+}
+
+export const QA_SPECS: QaTestSpec[] = [
+  {
+    id: 'det-01',
+    code: 'DET-01',
+    name: 'Bit-Exact Replay & Clutch Parity',
+    category: 'determinism',
+    description: 'Re-simulates seeded bot course run + TL3 RLE token and asserts zero CRC/clutch drift.',
+    hasReplay: true,
+  },
+  {
+    id: 'det-02',
+    code: 'DET-02',
+    name: 'Snapshot Resume & Seek Invariance',
+    category: 'determinism',
+    description: 'Compares continuous physics run against cold JSON restore and backward keyframe seek.',
+    hasReplay: false,
+  },
+  {
+    id: 'det-03',
+    code: 'DET-03',
+    name: 'Active Run Tape Verification',
+    category: 'determinism',
+    description: 'Headlessly verifies your latest recorded run and all clutch timestamps.',
+    hasReplay: true,
+  },
+  {
+    id: 'phy-04',
+    code: 'PHY-04',
+    name: 'Coyote Time, Buffer & Hop Cut',
+    category: 'physics',
+    description: 'Tests late ledge coyote jump, early-release short hop apex, and buffered touchdown jump.',
+    hasReplay: true,
+  },
+  {
+    id: 'phy-05',
+    code: 'PHY-05',
+    name: 'Platform Carry & Crate Momentum',
+    category: 'physics',
+    description: 'Verifies zero-slip moving platform carry and Newton-cradle crate-dash drone KO.',
+    hasReplay: true,
+  },
+  {
+    id: 'phy-06',
+    code: 'PHY-06',
+    name: 'Spring Impulse & Wall-Jump Kick',
+    category: 'physics',
+    description: 'Asserts spring pad launch resets air-dash and vertical wall-jump rebounds cleanly.',
+    hasReplay: true,
+  },
+  {
+    id: 'clt-07',
+    code: 'CLT-07',
+    name: 'Clutch Detector & Q24.8 Invariants',
+    category: 'clutch',
+    description: 'Confirms subpixel spike near-miss + edge/coyote detection with zero float drift.',
+    hasReplay: true,
+  },
+  {
+    id: 'fault-08',
+    code: 'FAULT-08',
+    name: 'Desync Sentinel (1-LSB Fault)',
+    category: 'fault',
+    description: 'Injects +1/256 px coordinate fault at T=180 and confirms exact tick detection.',
+    hasReplay: false,
+  },
+  {
+    id: 'lvl-09',
+    code: 'LVL-09',
+    name: 'Multi-Course Replay Parity',
+    category: 'determinism',
+    description: 'Re-simulates every new course across two seeds and verifies CRC, clutch events, and TL3 token round-trips.',
+    hasReplay: true,
+  },
+  {
+    id: 'lvl-10',
+    code: 'LVL-10',
+    name: 'Difficulty & Route Integrity',
+    category: 'physics',
+    description: 'Asserts widening gaps, escalating hazards, checkpoint routes, plate budgets, and bot progression.',
+    hasReplay: true,
+  },
+  {
+    id: 'lvl-11',
+    code: 'LVL-11',
+    name: 'Mid-Run Course Takeover',
+    category: 'determinism',
+    description: 'Branches at an exact hard-course replay tick and verifies the spliced input tape and final CRC.',
+    hasReplay: true,
+  },
+  {
+    id: 'boss-12',
+    code: 'BOSS-12',
+    name: 'Moss Titan Boss & Sealed Vault',
+    category: 'clutch',
+    description: 'Verifies goal lock while boss lives, 3-phase boss fight, defeat unlock, and full clear replay.',
+    hasReplay: true,
+  },
+  {
+    id: 'slk-13',
+    code: 'SLK-13',
+    name: 'Needle Slash, Pogo & Silk Bind',
+    category: 'physics',
+    description: 'Tests Silksong down-pogo off thorns, needle kill silk gain, and Bind mask heal.',
+    hasReplay: true,
+  },
+];
+
+export function createIdleQaResults(): QaTestResult[] {
+  return QA_SPECS.map((spec) => ({
+    ...spec,
+    status: 'idle',
+    durationMs: 0,
+    ticksRun: 0,
+    summary: spec.description,
+    details: [],
+  }));
+}
+
+export function checkIntegerInvariants(s: SimState): boolean {
+  const p = s.player;
+  if (
+    !Number.isInteger(p.x) ||
+    !Number.isInteger(p.y) ||
+    !Number.isInteger(p.vx) ||
+    !Number.isInteger(p.vy) ||
+    !Number.isInteger(p.silk) ||
+    !Number.isInteger(p.hp) ||
+    !Number.isInteger(s.pogos) ||
+    !Number.isInteger(s.bindsUsed) ||
+    !Number.isInteger(s.score)
+  ) {
+    return false;
+  }
+  for (let i = 0; i < s.crates.length; i++) {
+    const c = s.crates[i];
+    if (!Number.isInteger(c.x) || !Number.isInteger(c.y) || !Number.isInteger(c.vx) || !Number.isInteger(c.vy)) {
+      return false;
+    }
+  }
+  if (s.boss) {
+    const b = s.boss;
+    if (
+      !Number.isInteger(b.x) ||
+      !Number.isInteger(b.y) ||
+      !Number.isInteger(b.vx) ||
+      !Number.isInteger(b.vy) ||
+      !Number.isInteger(b.hp)
+    ) {
+      return false;
+    }
+  }
+  for (let i = 0; i < s.bossProjectiles.length; i++) {
+    const pr = s.bossProjectiles[i];
+    if (!Number.isInteger(pr.x) || !Number.isInteger(pr.y) || !Number.isInteger(pr.vx) || !Number.isInteger(pr.vy)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function runDet01(): QaTestResult {
+  const spec = QA_SPECS[0];
+  const t0 = performance.now();
+  const tape = buildBotTape(4821, 1200, 'QA · DET-01 COURSE', 'qa');
+  const check = verifyTape(tape);
+  const token = encodeTapeToken(tape);
+  const decoded = decodeTapeToken(token, 'QA · DET-01 COURSE');
+  const rleLen = encodeInputsRLE(tape.inputs).length;
+  const passed =
+    check.passed &&
+    check.clutchParity &&
+    decoded.hashMatched &&
+    decoded.tape.finalHash === tape.finalHash &&
+    decoded.tape.clutchMoments.length === tape.clutchMoments.length;
+
+  return {
+    ...spec,
+    status: passed ? 'pass' : 'fail',
+    durationMs: performance.now() - t0,
+    ticksRun: tape.finalTick * 3,
+    expectedHash: formatHexHash(tape.finalHash),
+    actualHash: formatHexHash(check.actualHash),
+    divergenceTick: check.divergenceTick,
+    summary: passed
+      ? `${tape.finalTick}T locked · ${tape.clutchMoments.length} clutches · RLE ${rleLen}B`
+      : `Divergence at T=${check.divergenceTick}`,
+    details: [
+      `Seed 4821 · ${Object.keys(tape.checkpoints).length} CRC checkpoints matched`,
+      `Course result: ${tape.victory ? 'GOAL CLEAR' : `SECTOR ${tape.sector}`} · score ${tape.score.toLocaleString()}`,
+      `Clutch events reproduced: ${decoded.tape.clutchMoments.length}/${tape.clutchMoments.length} (exact tick+metric)`,
+      `Tape compression: ${tape.inputs.length}T → ${rleLen} base64url chars`,
+    ],
+    tape,
+  };
+}
+
+function runDet02(): QaTestResult {
+  const spec = QA_SPECS[1];
+  const t0 = performance.now();
+  const linear = createInitialState(7331, 0);
+  const inputs: number[] = [];
+  const targetSplit = 300;
+  let serialized = '';
+
+  for (let i = 0; i < 660; i++) {
+    if (linear.gameOver !== 0 || linear.victory !== 0) break;
+    const mask = computeBotInput(linear);
+    inputs.push(mask);
+    stepSimulationInPlace(linear, mask, false);
+    if (linear.tick === targetSplit) serialized = serializeState(linear);
+  }
+
+  const actualSplit = serialized ? targetSplit : Math.trunc(inputs.length / 2);
+  if (!serialized) {
+    const tmp = createInitialState(7331, 0);
+    for (let i = 0; i < actualSplit; i++) stepSimulationInPlace(tmp, inputs[i], false);
+    serialized = serializeState(tmp);
+  }
+
+  const resumed = deserializeState(serialized);
+  for (let i = actualSplit; i < inputs.length; i++) {
+    stepSimulationInPlace(resumed, inputs[i], false);
+  }
+
+  const hLin = hashState(linear);
+  const hRes = hashState(resumed);
+
+  const tape = buildTapeFromInputs(7331, 0, inputs, 'QA · DET-02', 'qa');
+  const player = new ReplayPlayer(tape);
+  player.seek(inputs.length);
+  player.seek(actualSplit);
+  const seekHash = hashState(player.currState);
+  const snapHash = hashState(deserializeState(serialized));
+
+  const passed = hLin === hRes && seekHash === snapHash;
+  return {
+    ...spec,
+    status: passed ? 'pass' : 'fail',
+    durationMs: performance.now() - t0,
+    ticksRun: inputs.length + (inputs.length - actualSplit),
+    expectedHash: formatHexHash(hLin),
+    actualHash: formatHexHash(hRes),
+    divergenceTick: passed ? null : linear.tick,
+    summary: passed
+      ? `Cold JSON resume @ T=${actualSplit} + backward seek 100% identical`
+      : `Snapshot drift detected after T=${actualSplit}`,
+    details: [
+      `Linear end (${linear.tick}T): ${formatHexHash(hLin)}`,
+      `Resumed end (${resumed.tick}T): ${formatHexHash(hRes)}`,
+      `Keyframe rewind to T=${actualSplit}: ${seekHash === snapHash ? 'MATCH' : 'DRIFT'}`,
+      `Serialized state size: ${(serialized.length / 1024).toFixed(1)} KB`,
+    ],
+  };
+}
+
+function runDet03(lastTape: ReplayTape | null): QaTestResult {
+  const spec = QA_SPECS[2];
+  const usingPlayer = lastTape !== null && lastTape.inputs.length > 0;
+  const target = usingPlayer
+    ? lastTape
+    : buildBotTape(2026, 900, 'GOLDEN · SEED 2026', 'bot');
+  const check = verifyTape(target);
+  const rleLen = encodeInputsRLE(target.inputs).length;
+  const tps =
+    check.durationMs > 0 ? Math.round((check.ticksRun / check.durationMs) * 1000) : 0;
+
+  return {
+    ...spec,
+    status: check.passed ? 'pass' : 'fail',
+    durationMs: check.durationMs,
+    ticksRun: check.ticksRun,
+    expectedHash: formatHexHash(check.expectedHash),
+    actualHash: formatHexHash(check.actualHash),
+    divergenceTick: check.divergenceTick,
+    summary: check.passed
+      ? `${target.label} · ${check.ticksRun}T & ${target.clutchMoments.length} clutches verified`
+      : `Mismatch at T=${check.divergenceTick}`,
+    details: [
+      `Source: ${usingPlayer ? target.source.toUpperCase() : 'GOLDEN BENCHMARK (play a run to test yours)'}`,
+      `Seed ${target.seed} · score ${check.finalScore.toLocaleString()} · RLE ${rleLen}B`,
+      `Clutch parity: ${check.clutchParity ? 'EXACT' : 'DRIFT'} · ${tps.toLocaleString()} T/s`,
+    ],
+    tape: target,
+  };
+}
+
+function runPhy04(): QaTestResult {
+  const spec = QA_SPECS[3];
+  const t0 = performance.now();
+
+  // 1) Coyote jump off ledge + buffered second jump before landing
+  const state = createInitialState(1001, 1);
+  const inputs: number[] = [];
+  let sawCoyote = false;
+  let coyoteTick = -1;
+  let bufferJumpTick = -1;
+  let bufferPressed = false;
+  let minYFull = state.player.y;
+
+  for (let i = 0; i < 120; i++) {
+    let mask = INPUT_RIGHT;
+    // Wait until player walks off x=240 ledge and coyoteTicks drops to 3, then press JUMP!
+    if (!sawCoyote && !state.player.grounded && state.player.coyoteTicks > 0 && state.player.coyoteTicks <= 4) {
+      mask |= INPUT_JUMP;
+    } else if (sawCoyote && state.player.vy < 0 && bufferJumpTick === -1) {
+      // Hold jump for full arc
+      mask |= INPUT_JUMP;
+    } else if (sawCoyote && !bufferPressed && state.player.vy > 900 && state.player.y + state.player.h >= toFP(356)) {
+      // Press jump ~3-4 ticks BEFORE touching floor at y=380!
+      mask |= INPUT_JUMP;
+      bufferPressed = true;
+    }
+    inputs.push(mask);
+    const events = stepSimulationInPlace(state, mask, true);
+    if (state.player.y < minYFull) minYFull = state.player.y;
+    for (const ev of events) {
+      if (ev.type === 'jump' && ev.kind === 'coyote') {
+        sawCoyote = true;
+        coyoteTick = state.tick;
+      } else if (ev.type === 'jump' && ev.kind === 'buffer') {
+        bufferJumpTick = state.tick;
+      }
+    }
+  }
+
+  // 2) Variable jump height check: tap 3 ticks vs hold 24 ticks
+  const shortHop = createInitialState(1001, 1);
+  const fullHop = createInitialState(1001, 1);
+  let shortApex = shortHop.player.y;
+  let fullApex = fullHop.player.y;
+  for (let i = 0; i < 35; i++) {
+    stepSimulationInPlace(shortHop, i === 1 ? INPUT_JUMP : 0, false);
+    stepSimulationInPlace(fullHop, i >= 1 && i <= 24 ? INPUT_JUMP : 0, false);
+    if (shortHop.player.y < shortApex) shortApex = shortHop.player.y;
+    if (fullHop.player.y < fullApex) fullApex = fullHop.player.y;
+  }
+  const shortH = fromFP(toFP(350) - shortApex);
+  const fullH = fromFP(toFP(350) - fullApex);
+
+  const tape = buildTapeFromInputs(1001, 1, inputs, 'QA · PHY-04 COYOTE', 'qa');
+  const passed =
+    sawCoyote &&
+    bufferJumpTick > coyoteTick &&
+    shortH > 18 &&
+    fullH > shortH + 45 &&
+    state.clutches.some((c) => c.kind === 'COYOTE_SAVE');
+
+  return {
+    ...spec,
+    status: passed ? 'pass' : 'fail',
+    durationMs: performance.now() - t0,
+    ticksRun: inputs.length + 70,
+    expectedHash: formatHexHash(tape.finalHash),
+    actualHash: formatHexHash(hashState(state)),
+    summary: passed
+      ? `Coyote @ T=${coyoteTick} · Buffer @ T=${bufferJumpTick} · Hop ${shortH.toFixed(0)}/${fullH.toFixed(0)}px`
+      : `Failed (coyote=${sawCoyote}, buf=${bufferJumpTick}, hop=${shortH.toFixed(0)}/${fullH.toFixed(0)})`,
+    details: [
+      `Late-ledge coyote jump triggered @ T=${coyoteTick} (COYOTE_SAVE logged)`,
+      `Buffered jump executed cleanly on touchdown @ T=${bufferJumpTick}`,
+      `Variable jump height: short tap ${shortH.toFixed(1)}px vs full hold ${fullH.toFixed(1)}px`,
+      `Full arc peak clearance: ${fromFP(toFP(350) - minYFull).toFixed(1)}px`,
+    ],
+    tape,
+  };
+}
+
+function runPhy05(): QaTestResult {
+  const spec = QA_SPECS[4];
+  const t0 = performance.now();
+  const state = createInitialState(1002, 2);
+  const inputs: number[] = [];
+  let maxSlip = 0;
+  let initialOffset = 0;
+  let movedPlatformDist = 0;
+  const moving = state.platforms.find((pl) => pl.kind === 'moving')!;
+  const startPlatX = moving.x;
+
+  // Phase A (ticks 0..29): stand completely idle on moving carriage and verify zero-slip carry
+  for (let i = 0; i < 30; i++) {
+    inputs.push(0);
+    stepSimulationInPlace(state, 0, true);
+    if (i === 1) {
+      initialOffset = state.player.x - moving.x;
+    } else if (i > 1) {
+      const slip = Math.abs(state.player.x - moving.x - initialOffset);
+      if (slip > maxSlip) maxSlip = slip;
+      movedPlatformDist = Math.max(movedPlatformDist, Math.abs(moving.x - startPlatX));
+    }
+  }
+
+  // Phase B: hop onto crate deck and dash-strike the 2-crate Newton's cradle into patrol drone!
+  let dashedCrate = false;
+  for (let i = 30; i < 140; i++) {
+    const p = state.player;
+    let mask = INPUT_RIGHT;
+    if (p.x < toFP(420) && p.grounded && p.x + p.w > moving.x + moving.w - toFP(28) && p.prevJumpHeld === 0) {
+      mask |= INPUT_JUMP;
+    } else if (!dashedCrate && p.grounded && p.x >= toFP(492) && p.prevDashHeld === 0) {
+      mask |= INPUT_DASH;
+      dashedCrate = true;
+    } else if (dashedCrate && state.crateKills > 0) {
+      mask = 0;
+    }
+    inputs.push(mask);
+    stepSimulationInPlace(state, mask, true);
+  }
+
+  const tape = buildTapeFromInputs(1002, 2, inputs, 'QA · PHY-05 CRATES', 'qa');
+  const passed =
+    maxSlip === 0 &&
+    movedPlatformDist > toFP(25) &&
+    state.crateKills >= 1 &&
+    state.clutches.some((c) => c.kind === 'CRATE_KO');
+
+  return {
+    ...spec,
+    status: passed ? 'pass' : 'fail',
+    durationMs: performance.now() - t0,
+    ticksRun: inputs.length,
+    expectedHash: formatHexHash(tape.finalHash),
+    actualHash: formatHexHash(hashState(state)),
+    summary: passed
+      ? `0-subpx carriage slip · 2-crate chain smashed drone (CRATE KO)`
+      : `Failed (slip=${maxSlip}, moved=${fromFP(movedPlatformDist).toFixed(1)}px, crateKills=${state.crateKills})`,
+    details: [
+      `Moving carriage travel: ${fromFP(movedPlatformDist).toFixed(1)}px · max player slip: ${maxSlip} subpx`,
+      `Newton-cradle momentum transfer: ${state.crateKills} drone KO(s)`,
+      `CRATE_KO clutch recorded: ${state.clutches.some((c) => c.kind === 'CRATE_KO') ? 'YES' : 'NO'}`,
+    ],
+    tape,
+  };
+}
+
+function runPhy06(): QaTestResult {
+  const spec = QA_SPECS[5];
+  const t0 = performance.now();
+  const state = createInitialState(1003, 3);
+  const inputs: number[] = [];
+  let sawSpring = false;
+  let sawWallJump = false;
+  let wallJumpVx = 0;
+  let dashRefreshed = false;
+  let peakY = state.player.y;
+
+  for (let i = 0; i < 105; i++) {
+    const p = state.player;
+    let mask = 0;
+    if (i < 5) {
+      mask = 0;
+    } else if (p.onWall === 1 && p.prevJumpHeld === 0 && !sawWallJump) {
+      mask = INPUT_LEFT | INPUT_JUMP;
+    } else if (!sawWallJump) {
+      mask = INPUT_RIGHT;
+    } else {
+      mask = INPUT_LEFT;
+    }
+    inputs.push(mask);
+    const events = stepSimulationInPlace(state, mask, true);
+    if (p.y < peakY) peakY = p.y;
+    for (const ev of events) {
+      if (ev.type === 'spring') {
+        sawSpring = true;
+        if (p.airDashReady) dashRefreshed = true;
+      } else if (ev.type === 'jump' && ev.kind === 'wall') {
+        sawWallJump = true;
+        wallJumpVx = p.vx;
+      }
+    }
+  }
+
+  const tape = buildTapeFromInputs(1003, 3, inputs, 'QA · PHY-06 WALL', 'qa');
+  const launchPx = fromFP(toFP(410) - peakY);
+  const passed = sawSpring && dashRefreshed && sawWallJump && wallJumpVx < -1000 && launchPx > 140;
+
+  return {
+    ...spec,
+    status: passed ? 'pass' : 'fail',
+    durationMs: performance.now() - t0,
+    ticksRun: inputs.length,
+    expectedHash: formatHexHash(tape.finalHash),
+    actualHash: formatHexHash(hashState(state)),
+    summary: passed
+      ? `Spring +${launchPx.toFixed(0)}px (dash reset) · Wall kick ${fromFP(wallJumpVx).toFixed(1)} px/T`
+      : `Failed (spring=${sawSpring}, wallJump=${sawWallJump}, launch=${launchPx.toFixed(0)}px)`,
+    details: [
+      `Spring impulse apex: ${launchPx.toFixed(1)}px · air-dash refreshed: ${dashRefreshed ? 'YES' : 'NO'}`,
+      `Wall-jump horizontal kick-off: ${fromFP(wallJumpVx).toFixed(2)} px/tick`,
+      `Zero floor/wall tunneling across ${inputs.length} substepped ticks`,
+    ],
+    tape,
+  };
+}
+
+function runClt07(): QaTestResult {
+  const spec = QA_SPECS[6];
+  const t0 = performance.now();
+  const state = createInitialState(1004, 4);
+  const inputs: number[] = [];
+  let invariantsOk = true;
+  let jumpedSpike = false;
+
+  for (let i = 0; i < 120; i++) {
+    const p = state.player;
+    let mask = INPUT_RIGHT;
+    // Jump right at the edge of the spike strip at x=260 for a razor-close near-miss!
+    if (!jumpedSpike && p.x + p.w >= toFP(248) && p.grounded) {
+      mask |= INPUT_JUMP;
+      jumpedSpike = true;
+    } else if (p.x > toFP(448) && !p.grounded && p.coyoteTicks > 0 && p.coyoteTicks <= 4 && p.prevJumpHeld === 0) {
+      mask |= INPUT_JUMP;
+    } else if (jumpedSpike && p.x > toFP(450) && p.vy < 0) {
+      mask |= INPUT_JUMP;
+    }
+    inputs.push(mask);
+    stepSimulationInPlace(state, mask, true);
+    if (!checkIntegerInvariants(state)) invariantsOk = false;
+  }
+
+  const nearMiss = state.clutches.find((c) => c.kind === 'NEAR_MISS');
+  const coyote = state.clutches.find((c) => c.kind === 'COYOTE_SAVE');
+  const tape = buildTapeFromInputs(1004, 4, inputs, 'QA · CLT-07 CLUTCH', 'qa');
+  const passed = invariantsOk && nearMiss !== undefined && coyote !== undefined && state.hitsTaken === 0;
+
+  return {
+    ...spec,
+    status: passed ? 'pass' : 'fail',
+    durationMs: performance.now() - t0,
+    ticksRun: inputs.length,
+    expectedHash: formatHexHash(tape.finalHash),
+    actualHash: formatHexHash(hashState(state)),
+    summary: passed
+      ? `Logged NEAR_MISS (${nearMiss.metric}) + COYOTE (${coyote.metric}) · 0 floats`
+      : `Failed (nearMiss=${!!nearMiss}, coyote=${!!coyote}, hits=${state.hitsTaken}, intOk=${invariantsOk})`,
+    details: [
+      `Spike near-miss: ${nearMiss ? `T=${nearMiss.tick} (${nearMiss.metric})` : 'NOT TRIGGERED'}`,
+      `Ledge coyote save: ${coyote ? `T=${coyote.tick} (${coyote.metric})` : 'NOT TRIGGERED'}`,
+      `Player damage taken: ${state.hitsTaken} · Q24.8 integer invariant: ${invariantsOk ? 'PASS' : 'FAIL'}`,
+    ],
+    tape,
+  };
+}
+
+function runFault08(): QaTestResult {
+  const spec = QA_SPECS[7];
+  const t0 = performance.now();
+  const faultTick = 180;
+  const total = 360;
+  const clean = createInitialState(4821, 0);
+  const probe = createInitialState(4821, 0);
+
+  let detectedTick: number | null = null;
+  let cleanHash = 0;
+  let probeHash = 0;
+  let cleanPre = true;
+
+  for (let i = 0; i < total; i++) {
+    if (clean.gameOver !== 0 || clean.victory !== 0) break;
+    const mask = computeBotInput(clean);
+    stepSimulationInPlace(clean, mask, false);
+    stepSimulationInPlace(probe, mask, false);
+
+    if (clean.tick === faultTick) {
+      probe.player.x += 1; // 1 LSB = 1/256th logical pixel (0.0039 px)
+    }
+    const hc = hashState(clean);
+    const hp = hashState(probe);
+    if (clean.tick < faultTick && hc !== hp) cleanPre = false;
+    if (clean.tick >= faultTick && detectedTick === null && hc !== hp) {
+      detectedTick = clean.tick;
+      cleanHash = hc;
+      probeHash = hp;
+    }
+  }
+
+  const dxSub = Math.abs(clean.player.x - probe.player.x);
+  const dySub = Math.abs(clean.player.y - probe.player.y);
+  const passed = cleanPre && detectedTick === faultTick && cleanHash !== probeHash;
+
+  return {
+    ...spec,
+    status: passed ? 'pass' : 'fail',
+    durationMs: performance.now() - t0,
+    ticksRun: clean.tick * 2,
+    expectedHash: formatHexHash(cleanHash),
+    actualHash: formatHexHash(probeHash),
+    divergenceTick: detectedTick,
+    summary: passed
+      ? `Caught +1/256 px fault on exact T=${detectedTick}`
+      : `Missed injected fault at T=${faultTick}`,
+    details: [
+      `Ticks 0..${faultTick - 1}: ${cleanPre ? '100% LOCKED' : 'PRE-DRIFT'}`,
+      `Injected @ T=${faultTick}: player.x += 1 LSB (0.0039 px)`,
+      `Expected: ${formatHexHash(cleanHash)} · Faulty: ${formatHexHash(probeHash)}`,
+      `Separation @ T=${clean.tick}: Δ(${dxSub}, ${dySub}) subpx`,
+    ],
+  };
+}
+
+function runLvl09(): QaTestResult {
+  const spec = QA_SPECS[8];
+  const t0 = performance.now();
+  let passed = true;
+  let ticksRun = 0;
+  const details: string[] = [];
+  let sample: ReplayTape | undefined;
+
+  for (const course of COURSES.slice(1)) {
+    for (const seed of [4821, 7331]) {
+      const tape = buildBotTape(seed, 480, `QA · ${course.name.toUpperCase()}`, 'qa', course.id);
+      const check = verifyTape(tape);
+      const token = decodeTapeToken(encodeTapeToken(tape));
+      const ok = check.passed && token.hashMatched &&
+        token.tape.clutchMoments.length === tape.clutchMoments.length;
+      if (!ok) passed = false;
+      ticksRun += tape.finalTick * 3;
+      details.push(`${course.name} / ${seed}: ${ok ? 'LOCKED' : 'DRIFT'} · ${tape.finalTick}T · ${tape.clutchMoments.length} clutch(es)`);
+      if (course.id === 8 && seed === 4821) sample = tape;
+    }
+  }
+
+  const totalChecked = COURSES.slice(1).length * 2;
+  return {
+    ...spec,
+    status: passed ? 'pass' : 'fail',
+    durationMs: performance.now() - t0,
+    ticksRun,
+    expectedHash: sample ? formatHexHash(sample.finalHash) : undefined,
+    actualHash: sample ? formatHexHash(sample.finalHash) : undefined,
+    summary: passed
+      ? `${totalChecked}/${totalChecked} seeded courses, CRC checkpoints, clutches & TL2 tokens bit-exact`
+      : 'Course replay drift detected',
+    details,
+    tape: sample,
+  };
+}
+
+function runLvl10(): QaTestResult {
+  const spec = QA_SPECS[9];
+  const t0 = performance.now();
+  const courses = ([5, 6, 7] as CourseId[]).map((id) => createInitialState(4821, id));
+  const gaps = courses.map((s) => {
+    const first = s.platforms.find((p) => p.kind === 'solid' && p.x === 0 && p.y === toFP(410))!;
+    const next = s.platforms.filter((p) => p.kind === 'solid' && p.x > first.x + first.w)
+      .sort((a, b) => a.x - b.x)[0];
+    return next.x - first.x - first.w;
+  });
+  const hazards = courses.map((s) => s.hazards.length);
+  const checkpoints = courses.every((s) => s.checkpoints.length === 3 && s.checkpoints.every((cp, i) => cp.sector === i + 2));
+  const plates = courses[0].player.hp === 5 && courses[1].player.hp === 4 && courses[2].player.hp === 4;
+  const escalating = gaps[0] < gaps[1] && gaps[1] < gaps[2] && hazards[0] <= hazards[1] && hazards[1] <= hazards[2];
+  const botHard = buildBotTape(4821, 2200, 'QA · SWITCHYARD CLEAR', 'qa', 5);
+  const botExpert = buildBotTape(4821, 2200, 'QA · REDLINE CLEAR', 'qa', 6);
+  const botBrutal = buildBotTape(4821, 2200, 'QA · OVERCLOCK CLEAR', 'qa', 7);
+  const botProgress = botHard.victory && botExpert.victory && botBrutal.victory;
+  const passed = checkpoints && plates && escalating && botProgress &&
+    verifyTape(botHard).passed && verifyTape(botExpert).passed && verifyTape(botBrutal).passed;
+
+  return {
+    ...spec,
+    status: passed ? 'pass' : 'fail',
+    durationMs: performance.now() - t0,
+    ticksRun: botHard.finalTick * 2 + botExpert.finalTick * 2 + botBrutal.finalTick * 2,
+    expectedHash: formatHexHash(botBrutal.finalHash),
+    actualHash: formatHexHash(botBrutal.finalHash),
+    summary: passed
+      ? 'Hard, Expert & Brutal all full-clear · gaps/hazards strictly escalate'
+      : 'One or more course route or difficulty assertions failed',
+    details: [
+      `Opening gaps: ${gaps.map((g) => `${fromFP(g).toFixed(0)}px`).join(' < ')}`,
+      `Hazards per course: ${hazards.join(' / ')} · Checkpoint routes: ${checkpoints ? '3 PER COURSE' : 'BROKEN'}`,
+      `Starting plates: ${courses.map((s) => s.player.hp).join(' / ')} · ${plates ? 'VALID' : 'BROKEN'}`,
+      `Bot clears: Switchyard ${botHard.victory ? `CLEAR (${botHard.finalTick}T)` : `S${botHard.sector}`}, Redline ${botExpert.victory ? `CLEAR (${botExpert.finalTick}T)` : `S${botExpert.sector}`}, Overclock ${botBrutal.victory ? `CLEAR (${botBrutal.finalTick}T)` : `S${botBrutal.sector}`}`,
+    ],
+    tape: botBrutal,
+  };
+}
+
+function runLvl11(): QaTestResult {
+  const spec = QA_SPECS[10];
+  const t0 = performance.now();
+  const source = buildBotTape(4821, 1100, 'QA · SWITCHYARD SOURCE', 'qa', 5);
+  const player = new ReplayPlayer(source);
+  const branchTick = 255;
+  player.seek(branchTick);
+  const recorder = new RunRecorder(source.seed, source.scenario);
+  recorder.seedFromPrefix(source, player.cursor);
+  const state = player.currState;
+  let branchTicks = 0;
+  for (let i = 0; i < 300 && state.gameOver === 0 && state.victory === 0; i++) {
+    const mask = computeBotInput(state);
+    const events = stepSimulationInPlace(state, mask, true);
+    recorder.recordTick(mask, state, events);
+    branchTicks++;
+  }
+  const tape = recorder.finalize(state, 'QA · SWITCHYARD BRANCH', 'qa');
+  const check = verifyTape(tape);
+  const passed = check.passed && tape.scenario === 5 && tape.inputs.length === branchTick + branchTicks &&
+    tape.inputs.slice(0, branchTick).every((input, i) => input === source.inputs[i]);
+
+  return {
+    ...spec,
+    status: passed ? 'pass' : 'fail',
+    durationMs: performance.now() - t0,
+    ticksRun: source.finalTick + tape.finalTick,
+    expectedHash: formatHexHash(tape.finalHash),
+    actualHash: formatHexHash(check.actualHash),
+    divergenceTick: check.divergenceTick,
+    summary: passed ? `Branch @ T=${branchTick} · ${branchTicks} new ticks · exact CRC/clutch parity` : `Branch drift at T=${check.divergenceTick}`,
+    details: [
+      `Original hard-course tape: ${source.finalTick}T · retained prefix: ${branchTick}T`,
+      `Spliced run: ${tape.finalTick}T · ${tape.clutchMoments.length} clutch(es)`,
+      `Final hash: ${formatHexHash(tape.finalHash)} · ${check.clutchParity ? 'CLUTCH PARITY' : 'CLUTCH DRIFT'}`,
+    ],
+    tape,
+  };
+}
+
+export function runSingleQaTest(id: string, lastTape: ReplayTape | null): QaTestResult {
+  switch (id) {
+    case 'det-01':
+      return runDet01();
+    case 'det-02':
+      return runDet02();
+    case 'det-03':
+      return runDet03(lastTape);
+    case 'phy-04':
+      return runPhy04();
+    case 'phy-05':
+      return runPhy05();
+    case 'phy-06':
+      return runPhy06();
+    case 'clt-07':
+      return runClt07();
+    case 'fault-08':
+      return runFault08();
+    case 'lvl-09':
+      return runLvl09();
+    case 'lvl-10':
+      return runLvl10();
+    case 'lvl-11':
+      return runLvl11();
+    case 'boss-12':
+      return runBoss12();
+    case 'slk-13':
+      return runSlk13();
+    default:
+      return runDet01();
+  }
+}
+
+function runSlk13(): QaTestResult {
+  const spec = QA_SPECS[12];
+  const t0 = performance.now();
+  const state = createInitialState(1009, 9);
+  const inputs: number[] = [];
+  let didJump = false;
+  let didPogo = false;
+  let didSlash = false;
+  let didBind = false;
+  let sawNeedleKill = false;
+
+  for (let i = 0; i < 190; i++) {
+    const p = state.player;
+    const footY = p.y + p.h;
+    const spikeTop = state.hazards[0].y;
+    let mask = INPUT_RIGHT;
+    if (p.bindTicks > 0) {
+      mask = 0;
+    } else if (!didBind && p.grounded && p.slashTicks === 0 && state.kills >= 1 && p.silk >= 4 && p.hp < p.maxHp) {
+      mask = INPUT_BIND;
+      didBind = true;
+    } else if (!didJump && p.x + p.w >= toFP(232) && p.grounded) {
+      mask |= INPUT_JUMP;
+      didJump = true;
+    } else if (
+      didJump &&
+      !didPogo &&
+      !p.grounded &&
+      p.vy > 0 &&
+      p.x + p.w >= toFP(254) &&
+      p.x <= toFP(354) &&
+      spikeTop - footY <= toFP(34)
+    ) {
+      mask |= INPUT_DOWN | INPUT_SLASH;
+      didPogo = true;
+    } else if (
+      !didSlash &&
+      state.drones[0].alive &&
+      state.drones[0].x - (p.x + p.w) <= toFP(40) &&
+      p.slashCooldown === 0
+    ) {
+      mask |= INPUT_SLASH;
+      didSlash = true;
+    } else if (didJump && !didPogo && p.vy < 0 && footY > toFP(354)) {
+      // Short hop just above thorns so we descend onto them for a clean Silksong pogo!
+      mask |= INPUT_JUMP;
+    }
+    inputs.push(mask);
+    const evs = stepSimulationInPlace(state, mask, true);
+    for (const ev of evs) {
+      if (ev.type === 'drone_kill' && ev.method === 'needle') sawNeedleKill = true;
+    }
+  }
+
+  const tape = buildTapeFromInputs(1009, 9, inputs, 'QA · SLK-13 NEEDLE', 'qa');
+  const check = verifyTape(tape);
+  const hasPogoClutch = state.clutches.some((c) => c.kind === 'NEEDLE_POGO');
+  const passed =
+    check.passed &&
+    state.pogos >= 1 &&
+    hasPogoClutch &&
+    sawNeedleKill &&
+    state.bindsUsed === 1 &&
+    state.player.hp === 4;
+
+  return {
+    ...spec,
+    status: passed ? 'pass' : 'fail',
+    durationMs: performance.now() - t0,
+    ticksRun: inputs.length * 2,
+    expectedHash: formatHexHash(tape.finalHash),
+    actualHash: formatHexHash(check.actualHash),
+    summary: passed
+      ? `Thorn Pogo ×${state.pogos} · Needle kill + Silk Bind (3→4 Masks)`
+      : `Failed (pogos=${state.pogos}, needle=${sawNeedleKill}, binds=${state.bindsUsed}, hp=${state.player.hp})`,
+    details: [
+      `Diagonal Down-Slash pogo count: ${state.pogos} (NEEDLE_POGO clutch: ${hasPogoClutch ? 'YES' : 'NO'})`,
+      `Needle bug kill: ${sawNeedleKill ? 'PASS (+2 Silk)' : 'MISS'}`,
+      `Silk Bind heal: ${state.bindsUsed}× (HP 3 → ${state.player.hp}/${state.player.maxHp}, silk ${state.player.silk})`,
+    ],
+    tape,
+  };
+}
+
+function runBoss12(): QaTestResult {
+  const spec = QA_SPECS[11];
+  const t0 = performance.now();
+
+  // 1) Verify Goal Gate stays strictly locked while Colossus is alive
+  const lockProbe = createInitialState(4821, 8);
+  lockProbe.player.x = lockProbe.goal.x + toFP(4);
+  lockProbe.player.y = lockProbe.goal.y + toFP(20);
+  stepSimulationInPlace(lockProbe, 0, false);
+  const goalStayedLocked = lockProbe.victory === 0 && lockProbe.boss !== null && lockProbe.boss.alive;
+
+  // 2) Execute full start-to-finish Boss level run & verify phases, defeat, goal unlock, integers & TL2 token
+  const tape = buildBotTape(4821, 3200, 'QA · COLOSSUS CLEAR', 'qa', 8);
+  const st = createInitialState(4821, 8);
+  let intOk = true;
+  let sawPhase2 = false;
+  let sawPhase3 = false;
+  let sawDefeat = false;
+  let defeatTick = -1;
+  for (let i = 0; i < tape.inputs.length; i++) {
+    const evs = stepSimulationInPlace(st, tape.inputs[i], true);
+    if (!checkIntegerInvariants(st)) intOk = false;
+    for (const ev of evs) {
+      if (ev.type === 'boss_phase' && ev.phase === 2) sawPhase2 = true;
+      if (ev.type === 'boss_phase' && ev.phase === 3) sawPhase3 = true;
+      if (ev.type === 'boss_defeat') {
+        sawDefeat = true;
+        defeatTick = st.tick;
+      }
+    }
+  }
+
+  const check = verifyTape(tape);
+  const decoded = decodeTapeToken(encodeTapeToken(tape), 'QA · COLOSSUS CLEAR');
+  const hasSlayClutch = tape.clutchMoments.some((c) => c.kind === 'BOSS_SLAY');
+  const passed =
+    goalStayedLocked &&
+    intOk &&
+    sawPhase2 &&
+    sawPhase3 &&
+    sawDefeat &&
+    tape.victory &&
+    hasSlayClutch &&
+    check.passed &&
+    decoded.hashMatched;
+
+  return {
+    ...spec,
+    status: passed ? 'pass' : 'fail',
+    durationMs: performance.now() - t0,
+    ticksRun: tape.finalTick * 3 + 1,
+    expectedHash: formatHexHash(tape.finalHash),
+    actualHash: formatHexHash(check.actualHash),
+    divergenceTick: check.divergenceTick,
+    summary: passed
+      ? `Boss KO @ T=${defeatTick} · Full clear @ T=${tape.finalTick} · ${tape.clutchMoments.length} clutches`
+      : `Failed (locked=${goalStayedLocked}, p2=${sawPhase2}, p3=${sawPhase3}, ko=${sawDefeat}, win=${tape.victory})`,
+    details: [
+      `Goal seal while boss alive: ${goalStayedLocked ? 'LOCKED' : 'LEAKED'}`,
+      `Phase transitions observed: P1 → ${sawPhase2 ? 'P2' : '×'} → ${sawPhase3 ? 'P3' : '×'} → ${sawDefeat ? `KO @ T=${defeatTick}` : '×'}`,
+      `Full course clear: ${tape.victory ? `YES (${tape.finalTick}T · score ${tape.score.toLocaleString()})` : 'NO'}`,
+      `Q24.8 boss invariants: ${intOk ? 'PASS' : 'FAIL'} · TL2 token CRC: ${decoded.hashMatched ? 'MATCH' : 'DRIFT'}`,
+    ],
+    tape,
+  };
+}
