@@ -1,4 +1,4 @@
-export type CourseId = 0 | 5 | 6 | 7 | 8;
+export type CourseId = 0 | 5 | 6 | 7 | 8 | 10;
 
 export interface CourseInfo {
   id: CourseId;
@@ -62,10 +62,20 @@ export const COURSES: readonly CourseInfo[] = [
     accent: '#34D399',
     sectors: ['APPROACH', 'OVERGROWTH', 'SEALED ARCH', 'MOSS TITAN'],
   },
+  {
+    id: 10,
+    number: '06',
+    name: 'Silkstorm Trial',
+    difficulty: 'TRIAL',
+    plates: 5,
+    description: 'Durable Husks, Armored Shells & a parryable Warden — a Style gauntlet for S → SS → SSS combos.',
+    accent: '#FBBF24',
+    sectors: ['GAUNTLET', 'SHELLS', 'WARDEN', 'TRIAL'],
+  },
 ];
 
 export function isCourseId(id: number): id is CourseId {
-  return id === 0 || id === 5 || id === 6 || id === 7 || id === 8;
+  return id === 0 || id === 5 || id === 6 || id === 7 || id === 8 || id === 10;
 }
 
 export function getCourse(id: number): CourseInfo {

@@ -50,6 +50,8 @@ import {
   cloneState,
   createInitialState,
   hashState,
+  isStyleHudVisible,
+  styleRankFromGauge,
   stepSimulationInPlace,
 } from './game/sim';
 import {
@@ -73,6 +75,9 @@ import {
   INPUT_RIGHT,
   INPUT_SLASH,
   INPUT_UP,
+  INPUT_WEAPON_HAMMER,
+  INPUT_WEAPON_NEEDLE,
+  INPUT_WEAPON_WHIP,
   ScenarioId,
   SimState,
   VIEW_H,
@@ -98,6 +103,12 @@ interface HudSnapshot {
   totalShards: number;
   hashHex: string;
   dashReady: boolean;
+  weapon: number;
+  styleHudVisible: boolean;
+  styleGauge: number;
+  styleRank: number;
+  styleComboHits: number;
+  stylePulseTicks: number;
 }
 
 interface ReplayUiSnapshot {
@@ -157,6 +168,12 @@ function toHud(state: SimState, hash: number): HudSnapshot {
     totalShards: state.totalShards,
     hashHex: formatShortHash(hash),
     dashReady: state.player.dashCooldown === 0 && (state.player.grounded || state.player.airDashReady),
+    weapon: state.player.weapon,
+    styleHudVisible: isStyleHudVisible(state),
+    styleGauge: state.styleGauge,
+    styleRank: state.styleRank,
+    styleComboHits: state.styleComboHits,
+    stylePulseTicks: state.stylePulseTicks,
   };
 }
 
@@ -167,7 +184,7 @@ export function App() {
     () =>
       buildBotTape(
         4821,
-        selectedLevel === 8 ? 3200 : 2200,
+        selectedLevel === 8 || selectedLevel === 10 ? 3200 : 2200,
         `${getCourse(selectedLevel).name.toUpperCase()} · 4821`,
         'bot',
         selectedLevel
@@ -258,6 +275,7 @@ export function App() {
   const dashLatchRef = useRef(false);
   const slashLatchRef = useRef(false);
   const bindLatchRef = useRef(false);
+  const weaponSwitchLatchRef = useRef<-1 | 0 | 1 | 2>(-1);
 
   useEffect(() => {
     modeRef.current = mode;
@@ -296,6 +314,7 @@ export function App() {
     dashLatchRef.current = false;
     slashLatchRef.current = false;
     bindLatchRef.current = false;
+    weaponSwitchLatchRef.current = -1;
   }, []);
 
   const syncHudNow = useCallback(() => {
@@ -811,6 +830,11 @@ export function App() {
       mask |= INPUT_BIND;
       bindLatchRef.current = false;
     }
+    if (weaponSwitchLatchRef.current >= 0) {
+      const weapon = weaponSwitchLatchRef.current;
+      mask |= weapon === 0 ? INPUT_WEAPON_NEEDLE : weapon === 1 ? INPUT_WEAPON_WHIP : INPUT_WEAPON_HAMMER;
+      weaponSwitchLatchRef.current = -1;
+    }
     return mask;
   }, []);
 
@@ -918,9 +942,19 @@ export function App() {
       } else if (code === 'KeyJ' || code === 'KeyZ' || code === 'KeyF') {
         if (!k.slash && !e.repeat) slashLatchRef.current = true;
         k.slash = true;
-      } else if (code === 'KeyH' || code === 'KeyC' || code === 'KeyQ') {
+      } else if (code === 'KeyH' || code === 'KeyC') {
         if (!k.bind && !e.repeat) bindLatchRef.current = true;
         k.bind = true;
+      } else if (code === 'Digit1' && !e.repeat) {
+        weaponSwitchLatchRef.current = 0;
+      } else if (code === 'Digit2' && !e.repeat) {
+        weaponSwitchLatchRef.current = 1;
+      } else if (code === 'Digit3' && !e.repeat) {
+        weaponSwitchLatchRef.current = 2;
+      } else if (code === 'KeyQ' && !e.repeat) {
+        weaponSwitchLatchRef.current = ((currStateRef.current.player.weapon + 2) % 3) as 0 | 1 | 2;
+      } else if (code === 'KeyE' && !e.repeat) {
+        weaponSwitchLatchRef.current = ((currStateRef.current.player.weapon + 1) % 3) as 0 | 1 | 2;
       }
     };
 
@@ -950,7 +984,7 @@ export function App() {
         k.dash = false;
       } else if (code === 'KeyJ' || code === 'KeyZ' || code === 'KeyF') {
         k.slash = false;
-      } else if (code === 'KeyH' || code === 'KeyC' || code === 'KeyQ') {
+      } else if (code === 'KeyH' || code === 'KeyC') {
         k.bind = false;
       }
     };
@@ -1068,7 +1102,7 @@ export function App() {
           recorderRef.current.recordTick(mask, curr, events);
           liveHashRef.current = hashState(curr);
           ingestSimTickFx(fxRef.current, curr, events);
-          soundEngine.handleEvents(events, 1);
+          soundEngine.handleEvents(events, 1, styleRankFromGauge(curr.styleGauge));
 
           if (curr.gameOver !== 0 || curr.victory !== 0) {
             const isWin = curr.victory !== 0;
@@ -1309,6 +1343,13 @@ export function App() {
                 <span>{hud.clutchCount}</span>
               </div>
 
+              <div
+                className="hidden rounded border border-white/15 bg-black/30 px-2 py-0.5 font-mono-tech text-[10px] font-bold text-emerald-100 sm:block"
+                title="Hot-swap weapons with Q/E or 1/2/3"
+              >
+                {hud.weapon === 0 ? 'NEEDLE' : hud.weapon === 1 ? 'THREAD-WHIP' : 'BONE-HAMMER'}
+              </div>
+
               <div className="flex items-center gap-1" aria-label={`Masks ${hud.hp} of ${hud.maxHp}`}>
                 {Array.from({ length: hud.maxHp }).map((_, i) => (
                   <span
@@ -1481,6 +1522,19 @@ export function App() {
               </div>
 
               <div className="fixed bottom-5 right-4 z-20 flex items-end gap-2">
+                <button
+                  type="button"
+                  aria-label="Swap Weapon"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    soundEngine.unlock();
+                    weaponSwitchLatchRef.current = ((currStateRef.current.player.weapon + 1) % 3) as 0 | 1 | 2;
+                  }}
+                  className="flex h-14 w-14 touch-none flex-col items-center justify-center rounded-full border-2 border-amber-200/80 bg-[#3B2A16]/90 text-[9px] font-bold text-amber-100 shadow-xl active:scale-90"
+                >
+                  <span className="font-mono-tech text-[11px] leading-none">{hud.weapon === 0 ? 'NDL' : hud.weapon === 1 ? 'WHP' : 'HMR'}</span>
+                  <span>SWAP</span>
+                </button>
                 {hud.silk >= BIND_COST && hud.hp < hud.maxHp && (
                   <button
                     type="button"
@@ -1593,7 +1647,7 @@ export function App() {
                     <span>SELECT COURSE</span>
                     <span style={{ color: getCourse(selectedLevel).accent }}>{getCourse(selectedLevel).difficulty} · {getCourse(selectedLevel).plates} MASKS</span>
                   </div>
-                  <div className="grid grid-cols-5 gap-1 rounded-lg border border-white/12 bg-[#14171C] p-1" role="group" aria-label="Select course difficulty">
+                  <div className="grid grid-cols-6 gap-1 rounded-lg border border-white/12 bg-[#14171C] p-1" role="group" aria-label="Select course difficulty">
                     {COURSES.map((course) => (
                       <button
                         key={course.id}
@@ -1683,9 +1737,9 @@ export function App() {
                   <span>·</span>
                   <span>J / CLICK SLASH</span>
                   <span>·</span>
-                  <span>S+J POGO</span>
+                  <span>Q/E / 1-3 WEAPON</span>
                   <span>·</span>
-                  <span>SHIFT DASH</span>
+                  <span>S+J POGO</span>
                   <span>·</span>
                   <span>H BIND</span>
                 </div>
@@ -1878,7 +1932,7 @@ export function App() {
                     className="flex h-10 items-center justify-center gap-1.5 rounded-lg bg-[#F4F0E6] text-xs font-bold tracking-wider text-[#1C2026] transition hover:bg-white"
                   >
                     <Play className="h-3.5 w-3.5 fill-current" />
-                    <span>{endInfo.victory && endInfo.scenario !== 8 ? 'NEXT LEVEL' : 'NEW SEED'}</span>
+                    <span>{endInfo.victory && endInfo.scenario !== 10 ? 'NEXT LEVEL' : 'NEW SEED'}</span>
                   </button>
                 </div>
 

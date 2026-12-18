@@ -1,7 +1,9 @@
 import { getCourse, isCourseId } from './courses';
 import { formatShortHash, fromFP } from './fixed';
 import { FxState } from './fx';
+import { STYLE_THRESHOLDS, getWeaponHitbox, isStyleHudVisible } from './sim';
 import {
+  AttackKind,
   BEZEL_BOTTOM,
   BEZEL_LEFT,
   BEZEL_RIGHT,
@@ -17,8 +19,10 @@ import {
   JUMP_BUFFER_TICKS,
   Platform,
   SimState,
+  SlashDir,
   VIEW_H,
   VIEW_W,
+  WeaponId,
 } from './types';
 
 export interface RenderOptions {
@@ -841,6 +845,21 @@ function drawDrone(
   if (showVectors) {
     drawVectorArrow(ctx, x + w * 0.5, y + h * 0.5, fromFP(d.vx) * 12, 0, '#FB7185');
   }
+
+  // Deterministic tiered HP + poise bar for armored moss-bugs
+  if (d.hp < d.maxHp || d.staggerTicks > 0) {
+    const barW = w + 8;
+    const bx = x - 4;
+    const by = y - 8;
+    ctx.fillStyle = 'rgba(6,16,10,0.78)';
+    ctx.fillRect(bx, by, barW, 3.5);
+    ctx.fillStyle = d.staggerTicks > 0 ? '#FDE047' : '#4ADE80';
+    ctx.fillRect(bx, by, barW * Math.max(0, d.hp / d.maxHp), 3.5);
+    if (d.staggerTicks > 0) {
+      ctx.fillStyle = 'rgba(253,224,71,0.35)';
+      ctx.fillRect(bx, by - 3, barW * Math.min(1, d.staggerTicks / 72), 1.5);
+    }
+  }
   ctx.restore();
 }
 
@@ -1095,39 +1114,363 @@ function drawVectorArrow(
   ctx.restore();
 }
 
-function drawNeedleSlashArc(
+function drawWeaponAttack(
   ctx: CanvasRenderingContext2D,
   cx: number,
   cy: number,
   facing: number,
-  dir: 0 | 1 | 2,
-  ticksLeft: number
+  dir: SlashDir,
+  windupTicks: number,
+  activeTicks: number,
+  maxActiveTicks: number,
+  weapon: WeaponId,
+  comboStep: number,
+  attackKind: AttackKind,
+  tick: number
 ): void {
-  const t = ticksLeft / 8;
   ctx.save();
   ctx.translate(cx, cy);
-  if (dir === 1) {
-    ctx.rotate(-Math.PI / 2);
-  } else if (dir === 2) {
-    ctx.rotate(facing > 0 ? Math.PI * 0.28 : Math.PI * 0.72);
-  } else if (facing < 0) {
+
+  if (weapon === 0) {
+    // ── NEEDLE: Narrow high-speed piercing thrust / lance (white + cyan trail) ──
+    if (dir === 1) {
+      ctx.rotate(-Math.PI / 2);
+    } else if (dir === 2) {
+      ctx.rotate(facing > 0 ? Math.PI * 0.34 : Math.PI * 0.66);
+    } else {
+      if (facing < 0) ctx.scale(-1, 1);
+      const stepTilt = comboStep === 1 ? -0.07 : comboStep === 2 ? 0.06 : 0;
+      ctx.rotate(stepTilt);
+    }
+
+    const t = Math.max(0, Math.min(1, activeTicks / Math.max(1, maxActiveTicks)));
+    const reach = (comboStep === 2 ? 62 : 56) * (0.72 + 0.28 * Math.sin((1 - t) * Math.PI));
+    ctx.globalAlpha = Math.min(1, t * 1.55);
+
+    // Outer cyan plasma wake
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.38)';
+    ctx.beginPath();
+    ctx.moveTo(-4, 0);
+    ctx.lineTo(14, -7.5 * t - 1.5);
+    ctx.lineTo(reach + 6, 0);
+    ctx.lineTo(14, 7.5 * t + 1.5);
+    ctx.closePath();
+    ctx.fill();
+
+    // Razor-sharp white piercing needle spearhead
+    ctx.fillStyle = '#FFFFFF';
+    ctx.strokeStyle = '#67E8F9';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(18, -3.4 * t - 0.8);
+    ctx.lineTo(reach, 0);
+    ctx.lineTo(18, 3.4 * t + 0.8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Parallel high-velocity air-split whiskers
+    ctx.strokeStyle = 'rgba(165, 243, 252, 0.85)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(8, -6);
+    ctx.lineTo(reach - 10, -3);
+    ctx.moveTo(8, 6);
+    ctx.lineTo(reach - 10, 3);
+    if (comboStep === 2) {
+      // Finisher twin phantom needle streaks
+      ctx.moveTo(12, -10);
+      ctx.lineTo(reach - 16, -6);
+      ctx.moveTo(12, 10);
+      ctx.lineTo(reach - 16, 6);
+    }
+    ctx.stroke();
+
+    // Piercing 4-point star glint at needle tip
+    const tipR = 5 + (1 - t) * 4;
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(reach - tipR, 0);
+    ctx.lineTo(reach + tipR, 0);
+    ctx.moveTo(reach, -tipR * 0.7);
+    ctx.lineTo(reach, tipR * 0.7);
+    ctx.stroke();
+
+    ctx.restore();
+    return;
+  }
+
+  if (weapon === 1) {
+    // ── THREAD-WHIP: Wide sweeping crescent & lingering crimson/gold silk ribbon ──
+    if (dir === 1) {
+      ctx.rotate(-Math.PI / 2);
+    } else if (dir === 2) {
+      ctx.rotate(facing > 0 ? Math.PI * 0.3 : Math.PI * 0.7);
+    } else if (facing < 0) {
+      ctx.scale(-1, 1);
+    }
+    if (comboStep % 2 === 1 && dir === 0) {
+      ctx.scale(1, -1);
+    }
+
+    if (windupTicks > 0) {
+      // Brief 1-tick silk coil gather behind shoulder
+      ctx.strokeStyle = '#FBBF24';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(-8, -4, 12, 0, Math.PI * 1.6);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    const t = Math.max(0, Math.min(1, activeTicks / Math.max(1, maxActiveTicks)));
+    const sweepProg = 1 - t;
+    ctx.globalAlpha = Math.min(1, t * 1.35);
+
+    // Wide sweeping outer crimson silk ribbon
+    ctx.strokeStyle = 'rgba(225, 29, 72, 0.86)';
+    ctx.lineWidth = 7 * t + 2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(4, 0, 56, -1.24 + sweepProg * 0.22, 1.18);
+    ctx.stroke();
+
+    // Braided spun-gold inner filament arc
+    ctx.strokeStyle = '#FBBF24';
+    ctx.lineWidth = 3.5 * t + 1.2;
+    ctx.beginPath();
+    ctx.arc(2, 0, 50, -1.16, 1.24 - sweepProg * 0.18);
+    ctx.stroke();
+
+    // Luminous ivory gossamer thread + inward-curling hook tip (shows pull!)
+    const tipAng = -0.9 + sweepProg * 1.85;
+    const tipX = 4 + Math.cos(tipAng) * 58;
+    const tipY = Math.sin(tipAng) * 42;
+    ctx.strokeStyle = '#FFFBEB';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(-8, -4);
+    ctx.bezierCurveTo(22, -34, 48, 28, tipX, tipY);
+    // Inward pull curl at whip tip
+    ctx.quadraticCurveTo(tipX - 10, tipY + 8, tipX - 16, tipY - 3);
+    ctx.stroke();
+
+    // Barbed gold silk bead at lash tip
+    ctx.fillStyle = '#FDE047';
+    ctx.strokeStyle = '#080B09';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.arc(tipX, tipY, 3.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+    return;
+  }
+
+  // ── BONE-HAMMER: Distinct overhead windup telegraph + heavy crushing slam ──
+  void attackKind;
+  if (facing < 0 && dir === 0) {
     ctx.scale(-1, 1);
   }
 
-  // Sweeping luminescent Silk crescent arc
-  ctx.globalAlpha = Math.min(1, t * 1.4);
-  ctx.strokeStyle = '#FFFFFF';
-  ctx.lineWidth = 5 * t + 1.5;
+  if (windupTicks > 0) {
+    // Overhead Windup Telegraph: giant bone maul hoisted high behind/above horns!
+    const charge = 1 - windupTicks / 4;
+    const tremble = (tick % 2 === 0 ? 1 : -1) * 1.8;
+    ctx.save();
+    ctx.translate(tremble, 0);
+
+    // Dashed amber ground-target impact brackets ahead of Weaver
+    if (dir === 0) {
+      ctx.strokeStyle = `rgba(245, 158, 11, ${0.45 + charge * 0.4})`;
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.arc(28, 14, 16 - charge * 4, 0, Math.PI);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Hoisted shaft + massive chitin-bone maul head overhead
+    const raiseAng = -2.15 - charge * 0.25;
+    ctx.rotate(raiseAng);
+    ctx.strokeStyle = '#080B09';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(30, 0);
+    ctx.stroke();
+    ctx.strokeStyle = '#A8A29E';
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+
+    // Maul head glowing with amber kinetic charge
+    ctx.fillStyle = '#E7E5D8';
+    ctx.strokeStyle = '#080B09';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.roundRect(22, -13, 18, 26, 4);
+    ctx.fill();
+    ctx.stroke();
+    ctx.strokeStyle = '#F59E0B';
+    ctx.lineWidth = 1.8;
+    ctx.strokeRect(20, -15, 22, 30);
+    ctx.restore();
+
+    ctx.restore();
+    return;
+  }
+
+  // Active Bone-Hammer Slam!
+  const t = Math.max(0, Math.min(1, activeTicks / Math.max(1, maxActiveTicks)));
+  ctx.save();
+  if (dir === 1) {
+    ctx.rotate(-Math.PI / 2);
+  } else if (dir === 2) {
+    ctx.rotate(Math.PI / 2);
+  }
+
+  // Heavy molten-amber & bone shockwave slam arc
+  ctx.globalAlpha = Math.min(1, t * 1.45);
+  ctx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
+  ctx.lineWidth = 10 * t + 3;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.arc(8, 0, 28, -0.85, 0.85);
+  ctx.arc(6, -2, 38, -1.25, 0.65);
   ctx.stroke();
 
-  ctx.strokeStyle = 'rgba(217, 56, 72, 0.75)';
-  ctx.lineWidth = 2.2;
+  ctx.strokeStyle = '#FEF08A';
+  ctx.lineWidth = 4 * t + 1.5;
   ctx.beginPath();
-  ctx.arc(10, 0, 32, -0.95, 0.95);
+  ctx.arc(8, -2, 42, -1.1, 0.6);
   ctx.stroke();
+
+  // Swung heavy Bone-Hammer shaft & maul head at slam apex
+  const slamAng = 0.28 + (1 - t) * 0.14;
+  ctx.save();
+  ctx.rotate(slamAng);
+  ctx.strokeStyle = '#080B09';
+  ctx.lineWidth = 5.2;
+  ctx.beginPath();
+  ctx.moveTo(-4, -2);
+  ctx.lineTo(34, 0);
+  ctx.stroke();
+  ctx.strokeStyle = '#78716C';
+  ctx.lineWidth = 2.6;
+  ctx.stroke();
+
+  // Massive carved pale-bone maul block with moss band
+  ctx.fillStyle = '#E7E5D8';
+  ctx.strokeStyle = '#080B09';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.roundRect(26, -15, 20, 30, 4);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#5EAE22';
+  ctx.fillRect(30, -14, 5, 28);
+  ctx.restore();
+
+  // Ground-shatter rock teeth & spore burst at impact zone
+  if (t > 0.35 && dir !== 1) {
+    ctx.fillStyle = '#D6D3D1';
+    ctx.strokeStyle = '#080B09';
+    ctx.lineWidth = 1.4;
+    for (const [ox, hSpike] of [
+      [28, 11],
+      [39, 15],
+      [49, 9],
+    ]) {
+      const sh = hSpike * t;
+      ctx.beginPath();
+      ctx.moveTo(ox - 4, 15);
+      ctx.lineTo(ox + 2, 15 - sh);
+      ctx.lineTo(ox + 5, 15);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+  ctx.restore();
+}
+
+const STYLE_RANK_GLYPHS = ['D', 'C', 'B', 'A', 'S', 'SS', 'SSS'];
+const STYLE_RANK_COLORS = ['#94A3B8', '#67E8F9', '#4ADE80', '#A7F3D0', '#FDE047', '#FB923C', '#FB7185'];
+
+function drawStyleRankHud(ctx: CanvasRenderingContext2D, state: SimState): void {
+  // Never render a ghost Style badge when idle or after the combo/meter expires!
+  if (!isStyleHudVisible(state)) return;
+
+  const rank = state.styleRank;
+  const color = STYLE_RANK_COLORS[rank];
+  const cx = INNER_W - 58;
+  const cy = 82;
+  const pulse = state.stylePulseTicks > 0 ? 1 + Math.sin(state.stylePulseTicks * 0.55) * 0.09 : 1;
+  const nextThreshold = STYLE_THRESHOLDS[rank + 1] ?? 10000;
+  const prevThreshold = STYLE_THRESHOLDS[rank] ?? 0;
+  const tierProgress =
+    rank >= 6
+      ? Math.max(0.15, Math.min(1, (state.styleGauge - 6200) / 3800))
+      : Math.max(0, Math.min(1, (state.styleGauge - prevThreshold) / Math.max(1, nextThreshold - prevThreshold)));
+  const fadeAlpha =
+    state.comboActiveTicks < 24
+      ? state.comboActiveTicks / 24
+      : state.styleGraceTicks === 0 && state.styleGauge < 120
+        ? Math.max(0.25, state.styleGauge / 120)
+        : 1;
+
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, fadeAlpha));
+  ctx.translate(cx, cy);
+  ctx.scale(pulse, pulse);
+
+  // Diegetic inked rank medallion
+  ctx.fillStyle = 'rgba(7, 16, 11, 0.84)';
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(0, 0, 34, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Circular tier / decay ring
+  ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.arc(0, 0, 28, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = color;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.arc(0, 0, 28, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * tierProgress);
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `900 ${rank === 6 ? 20 : rank === 5 ? 22 : 25}px "Space Grotesk", sans-serif`;
+  ctx.fillStyle = color;
+  ctx.fillText(STYLE_RANK_GLYPHS[rank], 0, 1);
+
+  ctx.font = '700 8px "JetBrains Mono", monospace';
+  ctx.fillStyle = 'rgba(244,242,234,0.72)';
+  ctx.fillText('STYLE', 0, 44);
+
+  // Combo hit counter beneath medallion
+  if (state.styleComboHits >= 1) {
+    ctx.font = '900 13px "JetBrains Mono", monospace';
+    ctx.fillStyle = '#F4F2EA';
+    ctx.strokeStyle = 'rgba(6,16,10,0.9)';
+    ctx.lineWidth = 3;
+    const label = `${state.styleComboHits} ${state.styleComboHits === 1 ? 'HIT' : 'HITS'}`;
+    ctx.strokeText(label, 0, 59);
+    ctx.fillText(label, 0, 59);
+  }
   ctx.restore();
 }
 
@@ -1227,29 +1570,75 @@ function drawPlayer(
   }
   ctx.stroke();
 
-  // Metallic Needle held diagonally (pointing forward, hidden/swung during active slash)
-  if (cp.slashTicks === 0) {
+  // Distinct held weapon silhouette when not mid-swing!
+  if (cp.slashWindupTicks === 0 && cp.slashTicks === 0) {
     ctx.save();
-    ctx.strokeStyle = '#080A09';
-    ctx.lineWidth = 3.2;
-    ctx.beginPath();
-    ctx.moveTo(-13, -19);
-    ctx.lineTo(15, -8);
-    ctx.stroke();
-    ctx.strokeStyle = '#DDE6EB';
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.moveTo(-13, -19);
-    ctx.lineTo(15, -8);
-    ctx.stroke();
-    // Loop hilt pommel
-    ctx.beginPath();
-    ctx.arc(-14.5, -19.5, 2.5, 0, Math.PI * 2);
-    ctx.fillStyle = '#CBD5E1';
-    ctx.fill();
-    ctx.strokeStyle = '#080A09';
-    ctx.lineWidth = 1;
-    ctx.stroke();
+    if (cp.weapon === 0) {
+      // Held Needle: sleek silver-cyan piercing rapier with ring pommel
+      ctx.strokeStyle = '#080A09';
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.moveTo(-13, -19);
+      ctx.lineTo(17, -8);
+      ctx.stroke();
+      ctx.strokeStyle = '#E0F2FE';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(-13, -19);
+      ctx.lineTo(17, -8);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(-14.5, -19.5, 2.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#67E8F9';
+      ctx.fill();
+      ctx.strokeStyle = '#080A09';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    } else if (cp.weapon === 1) {
+      // Held Thread-Whip: gilded spool handle + trailing crimson/gold silk lash
+      const wave = Math.sin(curr.tick * 0.22) * 3;
+      ctx.strokeStyle = '#E11D48';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(6, -11);
+      ctx.bezierCurveTo(14, -4 + wave, -6, -2 - wave, -17, -9 + wave * 0.6);
+      ctx.stroke();
+      ctx.strokeStyle = '#FBBF24';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.fillStyle = '#F59E0B';
+      ctx.strokeStyle = '#080A09';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(6, -11, 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      // Held Bone-Hammer: heavy carved pale-bone & moss maul slung across back
+      ctx.strokeStyle = '#080A09';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(6, -8);
+      ctx.lineTo(-14, -27);
+      ctx.stroke();
+      ctx.strokeStyle = '#A8A29E';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.save();
+      ctx.translate(-13, -26);
+      ctx.rotate(-0.72);
+      ctx.fillStyle = '#E7E5D8';
+      ctx.strokeStyle = '#080A09';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.roundRect(-7, -9, 14, 18, 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#5EAE22';
+      ctx.fillRect(-2, -8, 4, 16);
+      ctx.restore();
+    }
     ctx.restore();
   }
 
@@ -1306,17 +1695,36 @@ function drawPlayer(
 
   ctx.restore();
 
-  // Active crescent Needle Slash wave
-  if (cp.slashTicks > 0) {
-    drawNeedleSlashArc(ctx, cx, cy, cp.facing, cp.slashDir, cp.slashTicks);
+  // Distinct active weapon attack (Needle pierce, Whip ribbon sweep, or Hammer windup + slam)
+  if (cp.slashWindupTicks > 0 || cp.slashTicks > 0) {
+    drawWeaponAttack(
+      ctx,
+      cx,
+      cy,
+      cp.facing,
+      cp.slashDir,
+      cp.slashWindupTicks,
+      cp.slashTicks,
+      cp.slashMaxTicks,
+      cp.weapon,
+      cp.slashComboStep,
+      cp.slashAttackKind,
+      curr.tick
+    );
   }
 
-  // Optional physics vectors overlay
+  // Optional physics vectors overlay (includes live weapon hitbox AABB!)
   if (showVectors) {
     ctx.save();
     ctx.strokeStyle = 'rgba(74, 222, 128, 0.85)';
     ctx.lineWidth = 1.2;
     ctx.strokeRect(x, y, w, h);
+    if (cp.slashTicks > 0 && cp.slashWindupTicks === 0) {
+      const [hx, hy, hw, hh] = getWeaponHitbox(cp);
+      ctx.strokeStyle = cp.weapon === 0 ? '#38BDF8' : cp.weapon === 1 ? '#FBBF24' : '#F97316';
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(fromFP(hx), fromFP(hy), fromFP(hw), fromFP(hh));
+    }
     drawVectorArrow(ctx, cx, cy, fromFP(cp.vx) * 6.5, fromFP(cp.vy) * 5.2, '#FB7185');
     if (cp.coyoteTicks > 0 && !cp.grounded) {
       ctx.fillStyle = '#FDE047';
@@ -1387,22 +1795,47 @@ function drawSilksongHud(ctx: CanvasRenderingContext2D, state: SimState): void {
   ctx.fill();
   ctx.stroke();
 
-  // Small silver Needle emblem tucked right under the Spool (just like the screenshot!)
-  ctx.strokeStyle = '#94A3B8';
-  ctx.lineWidth = 1.8;
-  ctx.beginPath();
-  ctx.moveTo(sx - 10, sy + 24);
-  ctx.lineTo(sx + 18, sy + 24);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(sx - 12, sy + 24, 2.5, 0, Math.PI * 2);
-  ctx.stroke();
+  // Active weapon emblem tucked right under the Silk Spool
+  if (p.weapon === 0) {
+    ctx.strokeStyle = '#67E8F9';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(sx - 10, sy + 24);
+    ctx.lineTo(sx + 18, sy + 24);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(sx - 12, sy + 24, 2.5, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (p.weapon === 1) {
+    ctx.strokeStyle = '#FBBF24';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(sx - 12, sy + 25);
+    ctx.bezierCurveTo(sx - 4, sy + 19, sx + 4, sy + 29, sx + 16, sy + 22);
+    ctx.stroke();
+  } else {
+    ctx.strokeStyle = '#A8A29E';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(sx - 12, sy + 24);
+    ctx.lineTo(sx + 10, sy + 24);
+    ctx.stroke();
+    ctx.fillStyle = '#E7E5D8';
+    ctx.strokeStyle = '#080B09';
+    ctx.lineWidth = 1.2;
+    ctx.fillRect(sx + 8, sy + 19, 9, 10);
+    ctx.strokeRect(sx + 8, sy + 19, 9, 10);
+  }
 
+  ctx.font = '700 8px "JetBrains Mono", monospace';
+  ctx.textAlign = 'left';
   if (canBind) {
-    ctx.font = '700 8px "JetBrains Mono", monospace';
     ctx.fillStyle = '#A7F3D0';
-    ctx.textAlign = 'left';
     ctx.fillText('BIND READY [H]', sx + 24, sy + 27);
+  } else {
+    ctx.fillStyle = p.weapon === 0 ? '#67E8F9' : p.weapon === 1 ? '#FBBF24' : '#FDBA74';
+    const wName = p.weapon === 0 ? 'NEEDLE [1]' : p.weapon === 1 ? 'THREAD-WHIP [2]' : 'BONE-HAMMER [3]';
+    ctx.fillText(wName, sx + 24, sy + 27);
   }
 
   // Horned Mask HP Shards strung along the silk thread
@@ -1572,13 +2005,14 @@ export function renderPlatformer(
 
   // Boss Vault seal barrier
   if (curr.boss && curr.boss.alive && curr.boss.engaged) {
+    const barrierX = fromFP(curr.boss.engageX) - 12;
     ctx.save();
     ctx.strokeStyle = 'rgba(167, 243, 208, 0.65)';
     ctx.lineWidth = 3;
     ctx.setLineDash([8, 6]);
     ctx.beginPath();
-    ctx.moveTo(1846, 248);
-    ctx.lineTo(1846, 424);
+    ctx.moveTo(barrierX, 248);
+    ctx.lineTo(barrierX, 424);
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.restore();
@@ -1889,6 +2323,7 @@ export function renderPlatformer(
   // Diegetic Silksong top-left Silk Spool + Mask Shards HUD!
   if (opts.mode !== 'start') {
     drawSilksongHud(ctx, curr);
+    drawStyleRankHud(ctx, curr);
   }
 
   // Top-right deterministic telemetry stamp

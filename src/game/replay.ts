@@ -356,8 +356,8 @@ export class ReplayPlayer {
 }
 
 /**
- * Compact RLE encoding of 8-bit input masks:
- * Each run stores `[maskByte, LEB128(run - 1)]`.
+ * Compact RLE encoding of 12-bit input masks:
+ * Each run stores `[maskLow, maskHigh, LEB128(run - 1)]`.
  */
 export function encodeInputsRLE(inputs: number[]): string {
   const bytes: number[] = [];
@@ -368,7 +368,7 @@ export function encodeInputsRLE(inputs: number[]): string {
     while (i + run < inputs.length && (inputs[i + run] & INPUT_MASK_ALL) === mask) {
       run += 1;
     }
-    bytes.push(mask);
+    bytes.push(mask & 0xff, (mask >>> 8) & 0x0f);
     let v = run - 1;
     while (v >= 0x80) {
       bytes.push((v & 0x7f) | 0x80);
@@ -391,8 +391,10 @@ export function decodeInputsRLE(encoded: string, maxFrames = 36000): number[] {
   const bin = atob(padded + '='.repeat(padLen));
   const out: number[] = [];
   let i = 0;
-  while (i < bin.length && out.length < maxFrames) {
-    const mask = bin.charCodeAt(i++) & INPUT_MASK_ALL;
+  while (i + 1 < bin.length && out.length < maxFrames) {
+    const low = bin.charCodeAt(i++);
+    const high = bin.charCodeAt(i++);
+    const mask = (low | (high << 8)) & INPUT_MASK_ALL;
     let shift = 0;
     let val = 0;
     while (i < bin.length) {
@@ -429,14 +431,15 @@ export function decodeTapeToken(
 } {
   const trimmed = token.trim();
   const parts = trimmed.split('.');
-  if (parts.length !== 5 || parts[0] !== `TL${SIM_VERSION}`) {
-    throw new Error(`Expected TL${SIM_VERSION}.<seed>.<scenario>.<crc>.<payload>`);
+  const tokenVersion = Number.parseInt(parts[0]?.replace('TL', '') ?? '', 10);
+  if (parts.length !== 5 || ![4, 5].includes(tokenVersion)) {
+    throw new Error(`Expected TL5.<seed>.<scenario>.<crc>.<payload>`);
   }
   const seed = Number.parseInt(parts[1], 10);
   const scenarioNum = Number.parseInt(parts[2], 10);
   const claimedHashHex = parts[3].toUpperCase();
   if (!Number.isFinite(seed) || seed < 0) throw new Error('Invalid seed');
-  if (![0, 1, 2, 3, 4, 5, 6, 7, 8, 9].includes(scenarioNum)) throw new Error('Invalid scenario id');
+  if (![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].includes(scenarioNum)) throw new Error('Invalid scenario id');
   if (!/^[0-9A-F]{8}$/.test(claimedHashHex)) throw new Error('Invalid 32-bit CRC');
   const inputs = decodeInputsRLE(parts[4]);
   const tape = buildTapeFromInputs(seed, scenarioNum as ScenarioId, inputs, label, 'import');

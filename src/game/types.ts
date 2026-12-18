@@ -1,6 +1,6 @@
 import { toFP } from './fixed';
 
-export const SIM_VERSION = 3;
+export const SIM_VERSION = 5;
 export const TICK_RATE = 60;
 export const FIXED_DT_MS = 1000 / TICK_RATE;
 
@@ -18,7 +18,7 @@ export const LEVEL_W_FP = toFP(LEVEL_W);
 export const LEVEL_H_FP = toFP(LEVEL_H);
 export const PIT_KILL_Y_FP = toFP(568);
 
-// Canonical 8-bit per-tick deterministic input mask
+// Canonical 12-bit per-tick deterministic input mask
 export const INPUT_LEFT = 1 << 0;
 export const INPUT_RIGHT = 1 << 1;
 export const INPUT_UP = 1 << 2;
@@ -27,7 +27,10 @@ export const INPUT_JUMP = 1 << 4;
 export const INPUT_DASH = 1 << 5;
 export const INPUT_SLASH = 1 << 6;
 export const INPUT_BIND = 1 << 7;
-export const INPUT_MASK_ALL = 0xff;
+export const INPUT_WEAPON_NEEDLE = 1 << 8;
+export const INPUT_WEAPON_WHIP = 1 << 9;
+export const INPUT_WEAPON_HAMMER = 1 << 10;
+export const INPUT_MASK_ALL = 0x0fff;
 
 // Deterministic Q24.8 platformer physics constants (1 px = 256 subpixels)
 export const MAX_HP = 5;
@@ -76,6 +79,30 @@ export const SLASH_COOLDOWN_TICKS = 15;
 export const SLASH_BUFFER_TICKS = 5;
 export const POGO_BOUNCE_VY_FP = -2560;
 
+export type WeaponId = 0 | 1 | 2; // 0 = Needle, 1 = Thread-Whip, 2 = Bone-Hammer
+export const WEAPON_COUNT = 3;
+
+export type AttackKind =
+  | 'needle_thrust'
+  | 'needle_up'
+  | 'needle_pogo'
+  | 'whip_sweep'
+  | 'whip_up'
+  | 'whip_pogo'
+  | 'hammer_slam'
+  | 'hammer_up'
+  | 'hammer_dive'
+  | 'dash_strike'
+  | 'stomp'
+  | 'crate_crush';
+
+export const STYLE_GAUGE_MAX = 10000;
+export const STYLE_DECAY_GRACE_TICKS = 110;
+export const STYLE_DECAY_PER_TICK = 24;
+export const STYLE_COMBO_ACTIVE_TICKS = 360;
+export const SWAP_CANCEL_WINDOW_TICKS = 18;
+export const SWAP_CANCEL_STYLE_BONUS = 85;
+
 export const SPRING_VEL_FP = -3620;
 export const STOMP_BOUNCE_VY_FP = -2360;
 
@@ -94,7 +121,7 @@ export const CRUMBLE_RESPAWN_TICKS = 135;
 export const NEAR_MISS_GAP_FP = toFP(18);
 export const EDGE_LAND_GRIP_FP = toFP(9);
 
-export type ScenarioId = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+export type ScenarioId = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
 
 export type PlatformKind = 'solid' | 'oneway' | 'moving' | 'crumble';
 
@@ -172,8 +199,19 @@ export interface Drone {
   w: number;
   h: number;
   vx: number;
+  vy: number;
   minX: number;
   maxX: number;
+  floorY: number;
+  hp: number;
+  maxHp: number;
+  poise: number;
+  maxPoise: number;
+  staggerTicks: number;
+  launchTicks: number;
+  hitFlashTicks: number;
+  respawnIn: number;
+  respawnMax: number;
   alive: boolean;
   nearMissCd: number;
 }
@@ -244,6 +282,8 @@ export interface BossState {
   nearMissCd: number;
   nextProjId: number;
   shotsRemaining: number;
+  warden: boolean;
+  engageX: number;
 }
 
 export interface BossProjectile {
@@ -322,10 +362,19 @@ export interface PlayerState {
   dashDirX: number;
   dashDirY: number;
   airDashReady: boolean;
+  slashWindupTicks: number;
   slashTicks: number;
+  slashMaxTicks: number;
   slashCooldown: number;
   slashDir: SlashDir;
+  slashComboStep: number;
+  slashComboWindowTicks: number;
+  slashAttackKind: AttackKind;
   slashHitIds: number[];
+  weapon: WeaponId;
+  weaponSwapCancelTicks: number;
+  weaponSwapFlashTicks: number;
+  pendingSwapCancelBonus: number;
   bindTicks: number;
   silk: number;
   maxSilk: number;
@@ -376,6 +425,19 @@ export interface SimState {
   clutchScore: number;
   nextClutchId: number;
   finishBonus: number;
+  styleGauge: number;
+  styleRank: number;
+  styleComboHits: number;
+  styleGraceTicks: number;
+  stylePulseTicks: number;
+  comboActiveTicks: number;
+  lastHitTick: number;
+  styleLastWeapon: WeaponId;
+  styleLastAttack: number;
+  styleSameCount: number;
+  styleHistory: number[];
+  peakStyleRank: number;
+  peakStyleComboHits: number;
   player: PlayerState;
   platforms: Platform[];
   crates: Crate[];
@@ -394,9 +456,14 @@ export type SimEvent =
   | { type: 'jump'; x: number; y: number; kind: 'ground' | 'coyote' | 'wall' | 'buffer'; dir: number }
   | { type: 'land'; x: number; y: number; impact: number }
   | { type: 'dash'; x: number; y: number; dx: number; dy: number }
-  | { type: 'slash'; x: number; y: number; dir: SlashDir; facing: number }
-  | { type: 'pogo'; x: number; y: number; target: 'hazard' | 'drone' | 'crate' | 'boss' }
-  | { type: 'parry'; x: number; y: number }
+  | { type: 'slash'; x: number; y: number; dir: SlashDir; facing: number; weapon: WeaponId; comboStep: number; attackKind: AttackKind }
+  | { type: 'hammer_impact'; x: number; y: number; facing: number; dir: SlashDir; comboStep: number; attackKind: AttackKind }
+  | { type: 'weapon_swap'; x: number; y: number; weapon: WeaponId }
+  | { type: 'style_rank'; x: number; y: number; rank: number; label: string }
+  | { type: 'enemy_hit'; x: number; y: number; damage: number; killed: boolean; style: number; weapon: WeaponId; comboStep: number; attackKind: AttackKind; attack: number }
+  | { type: 'poise_break'; x: number; y: number }
+  | { type: 'pogo'; x: number; y: number; target: 'hazard' | 'drone' | 'crate' | 'boss'; weapon: WeaponId; attackKind: AttackKind }
+  | { type: 'parry'; x: number; y: number; weapon: WeaponId; attackKind: AttackKind }
   | { type: 'bind_start'; x: number; y: number }
   | { type: 'bind_heal'; x: number; y: number; hp: number }
   | { type: 'spring'; x: number; y: number }
@@ -405,7 +472,7 @@ export type SimEvent =
   | { type: 'crumble_break'; x: number; y: number; w: number; h: number }
   | { type: 'shard'; x: number; y: number; points: number; isCrystal: boolean; multiplier: number }
   | { type: 'drone_kill'; x: number; y: number; method: 'stomp' | 'dash' | 'crate' | 'needle'; points: number }
-  | { type: 'boss_hit'; x: number; y: number; dmg: number; hpLeft: number; method: 'stomp' | 'dash' | 'crate' | 'needle'; points: number }
+  | { type: 'boss_hit'; x: number; y: number; dmg: number; hpLeft: number; method: 'stomp' | 'dash' | 'crate' | 'needle'; weapon: WeaponId; comboStep: number; attackKind: AttackKind; points: number }
   | { type: 'boss_slam'; x: number; y: number; phase: 1 | 2 | 3 }
   | { type: 'boss_charge'; x: number; y: number; dir: number }
   | { type: 'boss_fire'; x: number; y: number; dir: number }

@@ -15,9 +15,13 @@ import {
 import {
   createInitialState,
   deserializeState,
+  getWeaponHitbox,
+  getWeaponProfile,
   hashState,
+  isStyleHudVisible,
   serializeState,
   stepSimulationInPlace,
+  styleRankFromGauge,
 } from './sim';
 import {
   INPUT_BIND,
@@ -27,6 +31,10 @@ import {
   INPUT_LEFT,
   INPUT_RIGHT,
   INPUT_SLASH,
+  INPUT_UP,
+  INPUT_WEAPON_HAMMER,
+  INPUT_WEAPON_NEEDLE,
+  INPUT_WEAPON_WHIP,
   SimState,
 } from './types';
 
@@ -59,7 +67,7 @@ export const QA_SPECS: QaTestSpec[] = [
     code: 'DET-01',
     name: 'Bit-Exact Replay & Clutch Parity',
     category: 'determinism',
-    description: 'Re-simulates seeded bot course run + TL3 RLE token and asserts zero CRC/clutch drift.',
+    description: 'Re-simulates seeded bot course run + TL5 RLE token and asserts zero CRC/clutch drift.',
     hasReplay: true,
   },
   {
@@ -123,7 +131,7 @@ export const QA_SPECS: QaTestSpec[] = [
     code: 'LVL-09',
     name: 'Multi-Course Replay Parity',
     category: 'determinism',
-    description: 'Re-simulates every new course across two seeds and verifies CRC, clutch events, and TL3 token round-trips.',
+    description: 'Re-simulates every new course across two seeds and verifies CRC, clutch events, and TL5 token round-trips.',
     hasReplay: true,
   },
   {
@@ -158,6 +166,46 @@ export const QA_SPECS: QaTestSpec[] = [
     description: 'Tests Silksong down-pogo off thorns, needle kill silk gain, and Bind mask heal.',
     hasReplay: true,
   },
+  {
+    id: 'style-14',
+    code: 'STYLE-14',
+    name: 'DMC Style Rank & Weapon Variety',
+    category: 'clutch',
+    description: 'Verifies D→SSS gauge gains, stale-move decay, swap variety, and 2-rank damage drop.',
+    hasReplay: true,
+  },
+  {
+    id: 'style-15',
+    code: 'STYLE-15',
+    name: 'Combo Trial — SS+ Rank Proof',
+    category: 'clutch',
+    description: 'Runs the Silkstorm Arena with the deterministic autopilot and asserts SS (or higher) peak rank with ≥14 combo hits.',
+    hasReplay: true,
+  },
+  {
+    id: 'style-16',
+    code: 'STYLE-16',
+    name: 'Combo Trial — SSS Clear Proof',
+    category: 'clutch',
+    description: 'Clears the Silkstorm Arena with full-clear replay and SSS peak rank with ≥18 confirmed combo hits.',
+    hasReplay: true,
+  },
+  {
+    id: 'wpn-17',
+    code: 'WPN-17',
+    name: 'Distinct Weapon Hitboxes & Roles',
+    category: 'physics',
+    description: 'Asserts distinct windup/duration/hitbox/damage/knockback profiles for Needle, Whip & Hammer.',
+    hasReplay: true,
+  },
+  {
+    id: 'hud-18',
+    code: 'HUD-18',
+    name: 'No Whiff-Farm & Idle HUD Decay',
+    category: 'determinism',
+    description: 'Confirms air-swings/weapon-swaps grant 0 Style, and idle decay zeroes meter + hides Style HUD.',
+    hasReplay: true,
+  },
 ];
 
 export function createIdleQaResults(): QaTestResult[] {
@@ -180,6 +228,14 @@ export function checkIntegerInvariants(s: SimState): boolean {
     !Number.isInteger(p.vy) ||
     !Number.isInteger(p.silk) ||
     !Number.isInteger(p.hp) ||
+    !Number.isInteger(p.slashWindupTicks) ||
+    !Number.isInteger(p.slashTicks) ||
+    !Number.isInteger(p.slashComboStep) ||
+    !Number.isInteger(p.pendingSwapCancelBonus) ||
+    !Number.isInteger(s.styleGauge) ||
+    !Number.isInteger(s.styleComboHits) ||
+    !Number.isInteger(s.styleGraceTicks) ||
+    !Number.isInteger(s.comboActiveTicks) ||
     !Number.isInteger(s.pogos) ||
     !Number.isInteger(s.bindsUsed) ||
     !Number.isInteger(s.score)
@@ -683,7 +739,7 @@ function runLvl09(): QaTestResult {
     expectedHash: sample ? formatHexHash(sample.finalHash) : undefined,
     actualHash: sample ? formatHexHash(sample.finalHash) : undefined,
     summary: passed
-      ? `${totalChecked}/${totalChecked} seeded courses, CRC checkpoints, clutches & TL2 tokens bit-exact`
+      ? `${totalChecked}/${totalChecked} seeded courses, CRC checkpoints, clutches & TL5 tokens bit-exact`
       : 'Course replay drift detected',
     details,
     tape: sample,
@@ -799,19 +855,448 @@ export function runSingleQaTest(id: string, lastTape: ReplayTape | null): QaTest
       return runBoss12();
     case 'slk-13':
       return runSlk13();
+    case 'style-14':
+      return runStyle14();
+    case 'style-15':
+      return runStyle15();
+    case 'style-16':
+      return runStyle16();
+    case 'wpn-17':
+      return runWpn17();
+    case 'hud-18':
+      return runHud18();
     default:
       return runDet01();
   }
+}
+
+function runStyle15(): QaTestResult {
+  const spec = QA_SPECS[14];
+  const t0 = performance.now();
+  const tape = buildBotTape(4821, 3200, 'QA · TRIAL SS+', 'qa', 10);
+  const st = createInitialState(4821, 10);
+  for (let i = 0; i < tape.inputs.length; i++) {
+    stepSimulationInPlace(st, tape.inputs[i], false);
+  }
+  const check = verifyTape(tape);
+  const passed =
+    check.passed &&
+    st.peakStyleRank >= 5 &&
+    st.peakStyleComboHits >= 14 &&
+    !(st.peakStyleRank === 0);
+  const rankLabels = ['D', 'C', 'B', 'A', 'S', 'SS', 'SSS'];
+  return {
+    ...spec,
+    status: passed ? 'pass' : 'fail',
+    durationMs: performance.now() - t0,
+    ticksRun: tape.finalTick * 2,
+    expectedHash: formatHexHash(tape.finalHash),
+    actualHash: formatHexHash(check.actualHash),
+    summary: passed
+      ? `Peak ${rankLabels[st.peakStyleRank]} · ${st.peakStyleComboHits} hits · ${tape.finalTick}T`
+      : `Failed to reach SS (peak rank ${st.peakStyleRank}, hits ${st.peakStyleComboHits})`,
+    details: [
+      `Peak Style: ${rankLabels[st.peakStyleRank]} (gauge ${st.styleGauge}) · peak combo ${st.peakStyleComboHits} hits`,
+      `Full run: S${st.sector} · ${tape.finalTick}T · ${tape.kills} combats · ${tape.clutchMoments.length} clutches`,
+      `CRC replay parity: ${check.passed ? 'MATCH' : 'DRIFT'} · token: ${decodeTapeToken(encodeTapeToken(tape)).hashMatched ? 'MATCH' : 'DRIFT'}`,
+    ],
+    tape,
+  };
+}
+
+function runStyle16(): QaTestResult {
+  const spec = QA_SPECS[15];
+  const t0 = performance.now();
+  const seed = 4821;
+  const tape = buildBotTape(seed, 3200, 'QA · TRIAL SSS', 'qa', 10);
+  const st = createInitialState(seed, 10);
+  for (let i = 0; i < tape.inputs.length; i++) {
+    stepSimulationInPlace(st, tape.inputs[i], false);
+  }
+  const check = verifyTape(tape);
+  const rankLabels = ['D', 'C', 'B', 'A', 'S', 'SS', 'SSS'];
+  const passed =
+    check.passed &&
+    tape.victory &&
+    st.peakStyleRank >= 6 &&
+    st.peakStyleComboHits >= 18 &&
+    tape.finalTick <= 2400;
+  return {
+    ...spec,
+    status: passed ? 'pass' : 'fail',
+    durationMs: performance.now() - t0,
+    ticksRun: tape.finalTick * 2,
+    expectedHash: formatHexHash(tape.finalHash),
+    actualHash: formatHexHash(check.actualHash),
+    summary: passed
+      ? `SSS peak · ${st.peakStyleComboHits} combo hits · full clear ${tape.finalTick}T`
+      : `Failed (peak ${st.peakStyleRank}, hits ${st.peakStyleComboHits}, clear=${tape.victory})`,
+    details: [
+      `Peak Style: ${rankLabels[st.peakStyleRank]} at ${st.peakStyleComboHits} combo hits · full-clear ${tape.victory ? `YES (${tape.finalTick}T · sc ${tape.score.toLocaleString()})` : 'NO'}`,
+      `Warden KO + route completion · replay CRC: ${check.passed ? 'MATCH' : 'DRIFT'}`,
+    ],
+    tape,
+  };
+}
+
+function runStyle14(): QaTestResult {
+  const spec = QA_SPECS[13];
+  const t0 = performance.now();
+
+  const state = createInitialState(1414, 10);
+  const inputs: number[] = [];
+  for (let i = 0; i < 380; i++) {
+    const mask = computeBotInput(state);
+    inputs.push(mask);
+    stepSimulationInPlace(state, mask, true);
+  }
+  const tape = buildTapeFromInputs(1414, 10, inputs, 'QA · STYLE-14 VARIETY', 'qa');
+  const tapeCheck = verifyTape(tape);
+
+  const varProbe = createInitialState(1415, 9);
+  varProbe.drones[0].hp = 100;
+  varProbe.drones[0].maxHp = 100;
+  varProbe.drones[0].poise = 9999;
+  varProbe.drones[0].maxPoise = 9999;
+  varProbe.drones[0].minX = 0;
+  varProbe.drones[0].maxX = toFP(900);
+  varProbe.drones[0].vx = 0;
+
+  const staleProbe = createInitialState(1415, 9);
+  staleProbe.drones[0].hp = 100;
+  staleProbe.drones[0].maxHp = 100;
+  staleProbe.drones[0].poise = 9999;
+  staleProbe.drones[0].maxPoise = 9999;
+  staleProbe.drones[0].minX = 0;
+  staleProbe.drones[0].maxX = toFP(900);
+  staleProbe.drones[0].vx = 0;
+
+  const varSeq = [
+    INPUT_RIGHT | INPUT_SLASH,
+    INPUT_RIGHT | INPUT_WEAPON_WHIP | INPUT_SLASH,
+    INPUT_RIGHT | INPUT_WEAPON_HAMMER | INPUT_SLASH,
+    INPUT_UP | INPUT_WEAPON_NEEDLE | INPUT_SLASH,
+    INPUT_RIGHT | INPUT_WEAPON_WHIP | INPUT_SLASH,
+  ];
+  for (let hitIdx = 0; hitIdx < 5; hitIdx++) {
+    varProbe.drones[0].x = varProbe.player.x + varProbe.player.w + toFP(14);
+    varProbe.drones[0].y = varProbe.player.y + toFP(4);
+    varProbe.drones[0].floorY = toFP(410);
+    varProbe.drones[0].vx = 0;
+    varProbe.drones[0].vy = 0;
+    varProbe.drones[0].launchTicks = 0;
+    if (hitIdx === 3) {
+      varProbe.drones[0].x = varProbe.player.x;
+      varProbe.drones[0].y = varProbe.player.y - toFP(28);
+      varProbe.drones[0].floorY = varProbe.player.y - toFP(4);
+    }
+    stepSimulationInPlace(varProbe, varSeq[hitIdx], false);
+    for (let w = 0; w < 29; w++) {
+      varProbe.drones[0].vx = 0;
+      stepSimulationInPlace(varProbe, 0, false);
+    }
+
+    staleProbe.drones[0].x = staleProbe.player.x + staleProbe.player.w + toFP(14);
+    staleProbe.drones[0].y = staleProbe.player.y + toFP(4);
+    staleProbe.drones[0].vx = 0;
+    staleProbe.drones[0].vy = 0;
+    staleProbe.drones[0].launchTicks = 0;
+    stepSimulationInPlace(staleProbe, INPUT_RIGHT | INPUT_SLASH, false);
+    for (let w = 0; w < 29; w++) {
+      staleProbe.drones[0].vx = 0;
+      stepSimulationInPlace(staleProbe, 0, false);
+    }
+  }
+
+  const variedGauge = varProbe.styleGauge;
+  const staleGain = staleProbe.styleGauge;
+
+  const dropState = createInitialState(1416, 0);
+  dropState.styleGauge = 9500;
+  dropState.styleRank = styleRankFromGauge(9500);
+  dropState.styleComboHits = 18;
+  dropState.comboActiveTicks = 200;
+  const rankBeforeDamage = dropState.styleRank;
+  dropState.player.invulnTicks = 0;
+  dropState.player.x = dropState.hazards[0].x + toFP(4);
+  dropState.player.y = dropState.hazards[0].y - dropState.player.h + toFP(6);
+  stepSimulationInPlace(dropState, 0, false);
+  const rankAfterDamage = dropState.styleRank;
+  const dropOk = rankBeforeDamage - rankAfterDamage === 2 && dropState.styleComboHits === 0;
+
+  const decayState = createInitialState(1417, 0);
+  decayState.styleGauge = 900;
+  decayState.styleRank = styleRankFromGauge(900);
+  decayState.styleComboHits = 6;
+  decayState.styleGraceTicks = 1;
+  decayState.comboActiveTicks = 120;
+  for (let i = 0; i < 180; i++) stepSimulationInPlace(decayState, 0, false);
+  const decayed =
+    decayState.styleGauge === 0 &&
+    decayState.styleRank === 0 &&
+    decayState.styleComboHits === 0 &&
+    !isStyleHudVisible(decayState);
+
+  const passed =
+    tapeCheck.passed &&
+    state.peakStyleRank >= 2 &&
+    varProbe.styleComboHits === 5 &&
+    staleProbe.styleComboHits === 5 &&
+    variedGauge > staleGain * 2 &&
+    dropOk &&
+    decayed;
+
+  return {
+    ...spec,
+    status: passed ? 'pass' : 'fail',
+    durationMs: performance.now() - t0,
+    ticksRun: inputs.length * 2 + 300 + 180,
+    expectedHash: formatHexHash(tape.finalHash),
+    actualHash: formatHexHash(tapeCheck.actualHash),
+    summary: passed
+      ? `5-hit variety ${variedGauge} vs stale ${staleGain} · drop ${rankBeforeDamage}→${rankAfterDamage} · 0-decay OK`
+      : `Failed (var=${variedGauge}, stale=${staleGain}, drop=${rankBeforeDamage}->${rankAfterDamage}, decay=${decayed})`,
+    details: [
+      `5-hit variety chain (Needle/Whip/Hammer/Up): ${variedGauge} pts (rank ${varProbe.styleRank})`,
+      `5-hit stale repeated Needle chain: ${staleGain} pts (variety > 2× stale: ${variedGauge > staleGain * 2 ? 'PASS' : 'FAIL'})`,
+      `Damage rank drop: ${rankBeforeDamage} → ${rankAfterDamage} & combo reset (${dropOk ? 'PASS' : 'FAIL'})`,
+      `Idle expiry: gauge 900 → ${decayState.styleGauge}, hits → ${decayState.styleComboHits}, HUD visible=${isStyleHudVisible(decayState)}`,
+    ],
+    tape,
+  };
+}
+
+function runWpn17(): QaTestResult {
+  const spec = QA_SPECS[16];
+  const t0 = performance.now();
+
+  const pNeedle = getWeaponProfile(0, 0);
+  const pWhip = getWeaponProfile(1, 0);
+  const pHammer = getWeaponProfile(2, 0);
+
+  const dummy = createInitialState(1717, 9);
+  dummy.player.weapon = 0;
+  const [, , nw, nh] = getWeaponHitbox(dummy.player);
+  dummy.player.weapon = 1;
+  const [, , ww, wh] = getWeaponHitbox(dummy.player);
+  dummy.player.weapon = 2;
+  const [, , hw, hh] = getWeaponHitbox(dummy.player);
+
+  const distinctProfiles =
+    pNeedle.windupTicks === 0 &&
+    pWhip.windupTicks === 1 &&
+    pHammer.windupTicks === 4 &&
+    pNeedle.cooldown < pWhip.cooldown &&
+    pWhip.cooldown < pHammer.cooldown &&
+    pNeedle.damage < pWhip.damage &&
+    pWhip.damage < pHammer.damage &&
+    pNeedle.poise < pWhip.poise &&
+    pWhip.poise < pHammer.poise &&
+    nw !== ww &&
+    ww !== hw &&
+    nh < wh &&
+    wh < hh;
+
+  const testStrike = (weapon: 0 | 1 | 2) => {
+    const s = createInitialState(1718, 9);
+    const d = s.drones[0];
+    d.hp = 20;
+    d.maxHp = 20;
+    d.poise = 200;
+    d.maxPoise = 200;
+    d.minX = 0;
+    d.maxX = toFP(900);
+    d.vx = 0;
+    d.x = s.player.x + s.player.w + toFP(36);
+    d.y = s.player.y + s.player.h - d.h;
+    s.player.weapon = weapon;
+
+    const startX = d.x;
+    let hitTick = -1;
+    let vxOnHit = 0;
+    let sawHammerImpact = false;
+    for (let t = 0; t < 16; t++) {
+      const evs = stepSimulationInPlace(s, t === 0 ? INPUT_RIGHT | INPUT_SLASH : 0, true);
+      for (const ev of evs) {
+        if (ev.type === 'hammer_impact') sawHammerImpact = true;
+        if (ev.type === 'enemy_hit' && hitTick === -1) {
+          hitTick = s.tick;
+          vxOnHit = d.vx;
+        }
+      }
+    }
+    return {
+      hitTick,
+      dmg: 20 - d.hp,
+      vx: vxOnHit,
+      dx: d.x - startX,
+      vy: d.vy,
+      launched: d.launchTicks > 0 || d.y < d.floorY - d.h,
+      sawHammerImpact,
+    };
+  };
+
+  const rNeedle = testStrike(0);
+  const rWhip = testStrike(1);
+  const rHammer = testStrike(2);
+
+  const liveBehaviorOk =
+    rNeedle.hitTick === 1 &&
+    rNeedle.dmg === 1 &&
+    rNeedle.vx > 0 &&
+    !rNeedle.launched &&
+    rWhip.hitTick === 2 &&
+    rWhip.dmg === 2 &&
+    rWhip.vx < 0 &&
+    rHammer.hitTick === 5 &&
+    rHammer.dmg === 4 &&
+    rHammer.launched &&
+    rHammer.sawHammerImpact;
+
+  const showState = createInitialState(1719, 10);
+  const showInputs: number[] = [];
+  for (let i = 0; i < 210; i++) {
+    const m = computeBotInput(showState);
+    showInputs.push(m);
+    stepSimulationInPlace(showState, m, false);
+  }
+  const tape = buildTapeFromInputs(1719, 10, showInputs, 'QA · WPN-17 ARSENAL', 'qa');
+  const check = verifyTape(tape);
+  const passed = distinctProfiles && liveBehaviorOk && check.passed;
+
+  return {
+    ...spec,
+    status: passed ? 'pass' : 'fail',
+    durationMs: performance.now() - t0,
+    ticksRun: showInputs.length * 2 + 48,
+    expectedHash: formatHexHash(tape.finalHash),
+    actualHash: formatHexHash(check.actualHash),
+    summary: passed
+      ? `Needle 1d/T1 pierce · Whip 2d/T2 pull (${rWhip.vx}) · Hammer 4d/T5 launch`
+      : `Failed (profiles=${distinctProfiles}, live=${liveBehaviorOk})`,
+    details: [
+      `Needle: ${fromFP(nw)}×${fromFP(nh)}px · windup 0T · hit @ T=${rNeedle.hitTick} · vx=${rNeedle.vx} (pierce)`,
+      `Thread-Whip: ${fromFP(ww)}×${fromFP(wh)}px · windup 1T · hit @ T=${rWhip.hitTick} · vx=${rWhip.vx} (inward pull)`,
+      `Bone-Hammer: ${fromFP(hw)}×${fromFP(hh)}px · windup 4T · hit @ T=${rHammer.hitTick} · launch=${rHammer.launched}`,
+    ],
+    tape,
+  };
+}
+
+function runHud18(): QaTestResult {
+  const spec = QA_SPECS[17];
+  const t0 = performance.now();
+
+  const state = createInitialState(1818, 10);
+  const inputs: number[] = [];
+
+  let whiffViolations = 0;
+  const swapCycle = [INPUT_WEAPON_WHIP, INPUT_WEAPON_HAMMER, INPUT_WEAPON_NEEDLE];
+  if (isStyleHudVisible(state)) whiffViolations += 1;
+
+  for (let i = 0; i < 70; i++) {
+    const wBit = swapCycle[i % 3];
+    const slashBit = i % 2 === 0 ? INPUT_SLASH : 0;
+    const mask = INPUT_LEFT | wBit | slashBit;
+    inputs.push(mask);
+    stepSimulationInPlace(state, mask, false);
+    if (state.styleComboHits !== 0 || state.styleGauge !== 0 || isStyleHudVisible(state)) {
+      whiffViolations += 1;
+    }
+  }
+
+  for (let i = 0; i < 25; i++) {
+    inputs.push(0);
+    stepSimulationInPlace(state, 0, false);
+  }
+  const bonusClearedOnWhiffExpiry = state.player.pendingSwapCancelBonus === 0;
+
+  let hudShownOnHit = false;
+  let peakGaugeOnHit = 0;
+  for (let i = 0; i < 75; i++) {
+    const p = state.player;
+    const d = state.drones[0];
+    const dist = d.x - (p.x + p.w);
+    let mask = INPUT_RIGHT;
+    if (
+      d.alive &&
+      dist <= toFP(44) &&
+      p.prevSlashHeld === 0 &&
+      p.slashCooldown === 0 &&
+      p.slashTicks === 0 &&
+      p.slashWindupTicks === 0
+    ) {
+      const nextW = p.weapon === 0 ? INPUT_WEAPON_WHIP : INPUT_WEAPON_HAMMER;
+      mask = INPUT_RIGHT | nextW | INPUT_SLASH;
+    } else if (d.alive && dist < toFP(18)) {
+      mask = 0;
+    }
+    inputs.push(mask);
+    stepSimulationInPlace(state, mask, false);
+    if (state.styleComboHits > 0 && isStyleHudVisible(state)) {
+      hudShownOnHit = true;
+      peakGaugeOnHit = Math.max(peakGaugeOnHit, state.styleGauge);
+    }
+    if (state.styleComboHits >= 2) break;
+  }
+
+  for (let i = 0; i < 400; i++) {
+    const mask = state.player.x > toFP(40) ? INPUT_LEFT : 0;
+    inputs.push(mask);
+    stepSimulationInPlace(state, mask, false);
+  }
+
+  const idleCleared =
+    state.styleGauge === 0 &&
+    state.styleComboHits === 0 &&
+    state.styleRank === 0 &&
+    state.styleGraceTicks === 0 &&
+    state.comboActiveTicks === 0 &&
+    !isStyleHudVisible(state);
+
+  const tape = buildTapeFromInputs(1818, 10, inputs, 'QA · HUD-18 NO-WHIFF', 'qa');
+  const check = verifyTape(tape);
+  const passed =
+    whiffViolations === 0 &&
+    bonusClearedOnWhiffExpiry &&
+    hudShownOnHit &&
+    peakGaugeOnHit >= 180 &&
+    idleCleared &&
+    check.passed;
+
+  return {
+    ...spec,
+    status: passed ? 'pass' : 'fail',
+    durationMs: performance.now() - t0,
+    ticksRun: inputs.length * 2,
+    expectedHash: formatHexHash(tape.finalHash),
+    actualHash: formatHexHash(check.actualHash),
+    summary: passed
+      ? `70T air-whiff/swap = 0 style · hit = ${peakGaugeOnHit} pts (HUD ON) · idle → 0 (HUD OFF)`
+      : `Failed (whiffViol=${whiffViolations}, bonusClr=${bonusClearedOnWhiffExpiry}, shown=${hudShownOnHit}, idleClr=${idleCleared})`,
+    details: [
+      `70T weapon-swap + empty-air slash spam: ${whiffViolations === 0 ? '0 hits / 0 gauge / HUD hidden' : `${whiffViolations} violations`}`,
+      `Unconfirmed swap-cancel bonus expiry: ${bonusClearedOnWhiffExpiry ? 'CLEARED TO 0' : 'LEAKED'}`,
+      `Confirmed swap-hit activation: peak ${peakGaugeOnHit} pts · HUD visible=${hudShownOnHit}`,
+      `Post-combat idle decay: gauge=${state.styleGauge}, hits=${state.styleComboHits}, HUD visible=${isStyleHudVisible(state)}`,
+    ],
+    tape,
+  };
 }
 
 function runSlk13(): QaTestResult {
   const spec = QA_SPECS[12];
   const t0 = performance.now();
   const state = createInitialState(1009, 9);
+  state.drones[0].hp = 3;
+  state.drones[0].maxHp = 3;
+  state.drones[0].vx = 0;
+  state.drones[0].x = toFP(430);
+  state.drones[0].minX = toFP(410);
+  state.drones[0].maxX = toFP(520);
   const inputs: number[] = [];
   let didJump = false;
   let didPogo = false;
-  let didSlash = false;
   let didBind = false;
   let sawNeedleKill = false;
 
@@ -819,7 +1304,15 @@ function runSlk13(): QaTestResult {
     const p = state.player;
     const footY = p.y + p.h;
     const spikeTop = state.hazards[0].y;
-    let mask = INPUT_RIGHT;
+    if (didPogo && state.drones[0].alive) {
+      // QA harness keeps the armored target in the combo runway after the thorn pogo.
+      const target = state.drones[0];
+      target.x = p.x + p.w + toFP(5);
+      target.y = toFP(386);
+      target.vx = 0;
+      target.staggerTicks = 0;
+    }
+    let mask = didPogo ? 0 : INPUT_RIGHT;
     if (p.bindTicks > 0) {
       mask = 0;
     } else if (!didBind && p.grounded && p.slashTicks === 0 && state.kills >= 1 && p.silk >= 4 && p.hp < p.maxHp) {
@@ -840,13 +1333,11 @@ function runSlk13(): QaTestResult {
       mask |= INPUT_DOWN | INPUT_SLASH;
       didPogo = true;
     } else if (
-      !didSlash &&
       state.drones[0].alive &&
-      state.drones[0].x - (p.x + p.w) <= toFP(40) &&
+      state.drones[0].x - (p.x + p.w) <= toFP(44) &&
       p.slashCooldown === 0
     ) {
       mask |= INPUT_SLASH;
-      didSlash = true;
     } else if (didJump && !didPogo && p.vy < 0 && footY > toFP(354)) {
       // Short hop just above thorns so we descend onto them for a clean Silksong pogo!
       mask |= INPUT_JUMP;
@@ -899,7 +1390,7 @@ function runBoss12(): QaTestResult {
   stepSimulationInPlace(lockProbe, 0, false);
   const goalStayedLocked = lockProbe.victory === 0 && lockProbe.boss !== null && lockProbe.boss.alive;
 
-  // 2) Execute full start-to-finish Boss level run & verify phases, defeat, goal unlock, integers & TL2 token
+  // 2) Execute full start-to-finish Boss level run & verify phases, defeat, goal unlock, integers & TL5 token
   const tape = buildBotTape(4821, 3200, 'QA · COLOSSUS CLEAR', 'qa', 8);
   const st = createInitialState(4821, 8);
   let intOk = true;
@@ -949,7 +1440,7 @@ function runBoss12(): QaTestResult {
       `Goal seal while boss alive: ${goalStayedLocked ? 'LOCKED' : 'LEAKED'}`,
       `Phase transitions observed: P1 → ${sawPhase2 ? 'P2' : '×'} → ${sawPhase3 ? 'P3' : '×'} → ${sawDefeat ? `KO @ T=${defeatTick}` : '×'}`,
       `Full course clear: ${tape.victory ? `YES (${tape.finalTick}T · score ${tape.score.toLocaleString()})` : 'NO'}`,
-      `Q24.8 boss invariants: ${intOk ? 'PASS' : 'FAIL'} · TL2 token CRC: ${decoded.hashMatched ? 'MATCH' : 'DRIFT'}`,
+      `Q24.8 boss invariants: ${intOk ? 'PASS' : 'FAIL'} · TL5 token CRC: ${decoded.hashMatched ? 'MATCH' : 'DRIFT'}`,
     ],
     tape,
   };

@@ -58,6 +58,9 @@ import {
   INPUT_RIGHT,
   INPUT_SLASH,
   INPUT_UP,
+  INPUT_WEAPON_HAMMER,
+  INPUT_WEAPON_NEEDLE,
+  INPUT_WEAPON_WHIP,
   INVULN_AFTER_HIT_TICKS,
   JUMP_BUFFER_TICKS,
   JUMP_CUT_DEN,
@@ -71,14 +74,20 @@ import {
   PlayerState,
   RUN_MAX_SPEED_FP,
   SIM_VERSION,
-  SLASH_ACTIVE_TICKS,
   SLASH_BUFFER_TICKS,
-  SLASH_COOLDOWN_TICKS,
+  AttackKind,
   STOMP_BOUNCE_VY_FP,
+  STYLE_COMBO_ACTIVE_TICKS,
+  STYLE_DECAY_GRACE_TICKS,
+  STYLE_DECAY_PER_TICK,
+  STYLE_GAUGE_MAX,
+  SWAP_CANCEL_STYLE_BONUS,
+  SWAP_CANCEL_WINDOW_TICKS,
   SimEvent,
   SimState,
   SlashDir,
   WALL_COYOTE_TICKS,
+  WeaponId,
   WALL_JUMP_LOCK_TICKS,
   WALL_JUMP_VX_FP,
   WALL_JUMP_VY_FP,
@@ -95,6 +104,352 @@ export function heatToMultiplier(heat: number): number {
   if (heat >= 4) return 3;
   if (heat >= 2) return 2;
   return 1;
+}
+
+export const STYLE_RANK_LABELS = ['D', 'C', 'B', 'A', 'S', 'SS', 'SSS'] as const;
+export const STYLE_RANK_NAMES = ['DULL', 'CUT', 'BOUND', 'APEX', 'SILK', 'SEVER', 'SILKSTORM'] as const;
+export const STYLE_THRESHOLDS = [0, 300, 850, 1600, 2700, 4200, 6200] as const;
+
+export function styleRankFromGauge(gauge: number): number {
+  let rank = 0;
+  for (let i = 1; i < STYLE_THRESHOLDS.length; i++) {
+    if (gauge >= STYLE_THRESHOLDS[i]) rank = i;
+  }
+  return rank;
+}
+
+/**
+ * Authoritative Style HUD visibility rule:
+ * Renders ONLY when the player has landed a confirmed combat hit within the active window
+ * (`comboActiveTicks > 0`) AND (`styleComboHits > 0` || `styleGraceTicks > 0` || `styleGauge > 0`).
+ * Standing idle with 0 combo and an expired/decayed meter renders NOTHING.
+ */
+export function isStyleHudVisible(state: SimState): boolean {
+  if (state.comboActiveTicks <= 0) return false;
+  return (
+    state.styleComboHits > 0 ||
+    state.styleGraceTicks > 0 ||
+    state.styleGauge > 0
+  );
+}
+
+export interface WeaponAttackProfile {
+  weapon: WeaponId;
+  attackKind: AttackKind;
+  windupTicks: number;
+  activeTicks: number;
+  totalTicks: number;
+  cooldown: number;
+  boxW: number;
+  boxH: number;
+  damage: number;
+  poise: number;
+  style: number;
+  hitstop: number;
+  knockbackMode: 'pierce' | 'pull' | 'launch';
+}
+
+export function getWeaponProfile(weapon: WeaponId, dir: SlashDir): WeaponAttackProfile {
+  if (weapon === 1) {
+    const attackKind: AttackKind =
+      dir === 1 ? 'whip_up' : dir === 2 ? 'whip_pogo' : 'whip_sweep';
+    const boxW = dir === 0 ? 74 : dir === 1 ? 68 : 60;
+    const boxH = dir === 2 ? 40 : 44;
+    return {
+      weapon: 1,
+      attackKind,
+      windupTicks: 1,
+      activeTicks: 11,
+      totalTicks: 12,
+      cooldown: 20,
+      boxW,
+      boxH,
+      damage: 2,
+      poise: 38,
+      style: 114,
+      hitstop: 3,
+      knockbackMode: 'pull',
+    };
+  }
+  if (weapon === 2) {
+    const attackKind: AttackKind =
+      dir === 1 ? 'hammer_up' : dir === 2 ? 'hammer_dive' : 'hammer_slam';
+    const windupTicks = dir === 2 ? 2 : 4;
+    const activeTicks = 9;
+    const boxW = dir === 0 ? 50 : dir === 1 ? 52 : 48;
+    const boxH = dir === 0 ? 52 : dir === 1 ? 50 : 46;
+    return {
+      weapon: 2,
+      attackKind,
+      windupTicks,
+      activeTicks,
+      totalTicks: windupTicks + activeTicks,
+      cooldown: 28,
+      boxW,
+      boxH,
+      damage: 4,
+      poise: 88,
+      style: 158,
+      hitstop: 7,
+      knockbackMode: 'launch',
+    };
+  }
+  const attackKind: AttackKind =
+    dir === 1 ? 'needle_up' : dir === 2 ? 'needle_pogo' : 'needle_thrust';
+  const boxW = dir === 0 ? 54 : dir === 1 ? 22 : 36;
+  const boxH = dir === 0 ? 16 : dir === 1 ? 48 : 38;
+  return {
+    weapon: 0,
+    attackKind,
+    windupTicks: 0,
+    activeTicks: 6,
+    totalTicks: 6,
+    cooldown: 11,
+    boxW,
+    boxH,
+    damage: 1,
+    poise: 22,
+    style: 84,
+    hitstop: 2,
+    knockbackMode: 'pierce',
+  };
+}
+
+export function attackKindCode(kind: AttackKind): number {
+  switch (kind) {
+    case 'needle_thrust': return 1;
+    case 'needle_up': return 2;
+    case 'needle_pogo': return 3;
+    case 'whip_sweep': return 4;
+    case 'whip_up': return 5;
+    case 'whip_pogo': return 6;
+    case 'hammer_slam': return 7;
+    case 'hammer_up': return 8;
+    case 'hammer_dive': return 9;
+    case 'dash_strike': return 10;
+    case 'stomp': return 11;
+    case 'crate_crush': return 12;
+  }
+}
+
+function addConfirmedStyle(
+  state: SimState,
+  baseGain: number,
+  attackKey: number,
+  weapon: WeaponId,
+  events: SimEvent[],
+  collectEvents: boolean,
+  x = state.player.x + (state.player.w >> 1),
+  y = state.player.y,
+  countHit = true
+): number {
+  const p = state.player;
+  let gain = baseGain;
+
+  if (countHit) {
+    const differentWeapon = state.styleLastWeapon !== weapon;
+    const differentAttack = state.styleLastAttack !== attackKey;
+    const recentRepeat =
+      state.styleHistory[0] === attackKey || state.styleHistory[1] === attackKey;
+
+    if (differentWeapon || differentAttack) {
+      state.styleSameCount = 0;
+    } else {
+      state.styleSameCount += 1;
+    }
+
+    if (differentWeapon && state.styleComboHits > 0) gain += 56;
+    if (differentAttack && state.styleComboHits > 0) gain += 34;
+    if (!recentRepeat && state.styleComboHits >= 2) gain += 22;
+
+    if (p.pendingSwapCancelBonus > 0) {
+      gain += p.pendingSwapCancelBonus;
+      p.pendingSwapCancelBonus = 0;
+    }
+
+    gain += Math.min(state.styleComboHits, 25) * 4;
+
+    if (!differentWeapon && !differentAttack) {
+      if (state.styleSameCount >= 4) gain = Math.trunc((gain * 12) / 100);
+      else if (state.styleSameCount === 3) gain = Math.trunc((gain * 28) / 100);
+      else if (state.styleSameCount === 2) gain = Math.trunc((gain * 55) / 100);
+    }
+
+    state.styleLastWeapon = weapon;
+    state.styleLastAttack = attackKey;
+    state.styleHistory = [attackKey, state.styleHistory[0], state.styleHistory[1]];
+    state.styleComboHits += 1;
+  }
+
+  gain = Math.max(4, gain);
+  const prevRank = state.styleRank;
+  state.styleGauge = Math.min(STYLE_GAUGE_MAX, state.styleGauge + gain);
+  state.styleGraceTicks = STYLE_DECAY_GRACE_TICKS;
+  state.comboActiveTicks = STYLE_COMBO_ACTIVE_TICKS;
+  state.lastHitTick = state.tick;
+
+  const nextRank = styleRankFromGauge(state.styleGauge);
+  state.styleRank = nextRank;
+  if (nextRank > prevRank) {
+    state.stylePulseTicks = 28;
+    if (collectEvents) {
+      events.push({
+        type: 'style_rank',
+        x: fromFP(x),
+        y: fromFP(y),
+        rank: nextRank,
+        label: STYLE_RANK_LABELS[nextRank],
+      });
+    }
+  }
+  if (nextRank > state.peakStyleRank) state.peakStyleRank = nextRank;
+  if (state.styleComboHits > state.peakStyleComboHits) state.peakStyleComboHits = state.styleComboHits;
+  return gain;
+}
+
+function dropStyleRankOnDamage(state: SimState): void {
+  const current = styleRankFromGauge(state.styleGauge);
+  const targetRank = Math.max(0, current - 2);
+  state.styleGauge = STYLE_THRESHOLDS[targetRank];
+  state.styleRank = targetRank;
+  state.styleComboHits = 0;
+  state.styleSameCount = 0;
+  state.player.pendingSwapCancelBonus = 0;
+  if (targetRank > 0) {
+    state.styleGraceTicks = 60;
+    state.comboActiveTicks = Math.min(Math.max(state.comboActiveTicks, 90), 150);
+    state.stylePulseTicks = 18;
+  } else {
+    state.styleGraceTicks = 0;
+    state.comboActiveTicks = 0;
+    state.stylePulseTicks = 0;
+  }
+}
+
+function attackKeyForSlash(dir: SlashDir, weapon: WeaponId): number {
+  return dir * 8 + weapon;
+}
+
+function damageDroneEnemy(
+  state: SimState,
+  d: import('./types').Drone,
+  damage: number,
+  poiseDamage: number,
+  knockbackMode: 'pierce' | 'pull' | 'launch',
+  weapon: WeaponId,
+  comboStep: number,
+  attackKind: AttackKind,
+  attackKey: number,
+  events: SimEvent[],
+  collectEvents: boolean,
+  x?: number,
+  y?: number
+): boolean {
+  if (!d.alive || d.hp <= 0) return false;
+  const p = state.player;
+  const pCx = p.x + (p.w >> 1);
+  const dCx = d.x + (d.w >> 1);
+  const dirFromPlayer = dCx >= pCx ? 1 : -1;
+  const wasAirborneOrJuggled = !p.grounded || d.launchTicks > 0 || d.y < d.floorY - d.h;
+
+  d.hp = Math.max(0, d.hp - damage);
+  d.hitFlashTicks = 12;
+  d.poise = Math.max(0, d.poise - poiseDamage);
+  d.staggerTicks = Math.max(d.staggerTicks, 28 + weapon * 10);
+
+  if (knockbackMode === 'launch') {
+    d.launchTicks = 44;
+    d.vy = -1380;
+    d.vx = dirFromPlayer * 180;
+  } else if (knockbackMode === 'pull') {
+    const sweetSpotX = pCx + dirFromPlayer * toFP(24);
+    const pullDelta = sweetSpotX - dCx;
+    d.vx = clampInt(Math.trunc(pullDelta / 3), -480, 480);
+    if (d.launchTicks > 0 || d.y < d.floorY - d.h) {
+      d.launchTicks = Math.max(d.launchTicks, 24);
+      d.vy = Math.min(d.vy, -380);
+    }
+  } else {
+    d.vx = dirFromPlayer * 130;
+    if (d.launchTicks > 0 || d.y < d.floorY - d.h) {
+      d.vy = Math.min(d.vy, -260);
+    }
+  }
+
+  const hitX = x ?? dCx;
+  const hitY = y ?? d.y + (d.h >> 1);
+  const profile = getWeaponProfile(weapon, 0);
+  const juggleBonus = wasAirborneOrJuggled ? 34 : 0;
+  const styleGain = addConfirmedStyle(
+    state,
+    profile.style + damage * 14 + juggleBonus,
+    attackKey,
+    weapon,
+    events,
+    collectEvents,
+    hitX,
+    hitY,
+    true
+  );
+
+  if (collectEvents) {
+    events.push({
+      type: 'enemy_hit',
+      x: fromFP(hitX),
+      y: fromFP(hitY),
+      damage,
+      killed: d.hp <= 0,
+      style: styleGain,
+      weapon,
+      comboStep,
+      attackKind,
+      attack: attackKey,
+    });
+  }
+
+  if (d.poise <= 0) {
+    d.poise = d.maxPoise;
+    d.staggerTicks = Math.max(d.staggerTicks, 80);
+    d.launchTicks = Math.max(d.launchTicks, 44);
+    if (d.vy > -920) d.vy = -1140;
+    state.hitstopTicks = Math.max(state.hitstopTicks, 4);
+    if (collectEvents) {
+      events.push({ type: 'poise_break', x: fromFP(hitX), y: fromFP(hitY) });
+    }
+    addConfirmedStyle(state, 115, attackKey + 100, weapon, events, collectEvents, hitX, hitY, false);
+  }
+
+  if (d.hp <= 0) {
+    d.alive = false;
+    if (d.respawnMax > 0) d.respawnIn = 85;
+    state.kills += 1;
+    state.hitstopTicks = Math.max(state.hitstopTicks, weapon === 2 ? 7 : 4);
+    const pts = awardScore(state, 180 + damage * 45);
+    grantSilk(state.player, 2);
+    if (collectEvents) {
+      events.push({
+        type: 'drone_kill',
+        x: fromFP(d.x + (d.w >> 1)),
+        y: fromFP(d.y + (d.h >> 1)),
+        method: weapon === 2 ? 'crate' : weapon === 1 ? 'dash' : 'needle',
+        points: pts,
+      });
+    }
+    recordClutch(
+      state,
+      'CRATE_KO',
+      weapon === 2 ? 'HAMMER BREAK' : weapon === 1 ? 'WHIP SWEEP' : 'NEEDLE STRIKE',
+      `${d.maxHp} HP shell`,
+      150 + damage * 35,
+      damage >= 3 ? 3 : 2,
+      events,
+      collectEvents,
+      d.x + (d.w >> 1),
+      d.y + (d.h >> 1)
+    );
+    return true;
+  }
+  return false;
 }
 
 function bumpCombo(state: SimState, heat: number): void {
@@ -382,18 +737,41 @@ function grantSilk(p: PlayerState, amount: number): void {
   p.silk = Math.min(p.maxSilk, p.silk + amount);
 }
 
-function getNeedleSlashBox(p: PlayerState): [number, number, number, number] {
+export function getWeaponHitbox(p: PlayerState): [number, number, number, number] {
+  const cx = p.x + (p.w >> 1);
+  if (p.weapon === 1) {
+    // Thread-Whip: wide sweeping silk ribbon crescent
+    if (p.slashDir === 1) {
+      return [cx - toFP(34), p.y - toFP(44), toFP(68), toFP(44)];
+    }
+    if (p.slashDir === 2) {
+      return [cx - toFP(30), p.y + toFP(6), toFP(60), toFP(40)];
+    }
+    const x = p.facing > 0 ? p.x - toFP(12) : p.x + p.w + toFP(12) - toFP(74);
+    return [x, p.y - toFP(8), toFP(74), toFP(44)];
+  }
+  if (p.weapon === 2) {
+    // Bone-Hammer: heavy overhead-to-ground smash zone
+    if (p.slashDir === 1) {
+      return [cx - toFP(26), p.y - toFP(50), toFP(52), toFP(50)];
+    }
+    if (p.slashDir === 2) {
+      return [cx - toFP(24), p.y + toFP(4), toFP(48), toFP(46)];
+    }
+    const x = p.facing > 0 ? p.x + p.w - toFP(8) : p.x + toFP(8) - toFP(50);
+    return [x, p.y - toFP(16), toFP(50), p.h + toFP(22)];
+  }
+  // Needle: narrow high-speed piercing thrust/lance
   if (p.slashDir === 1) {
-    return [p.x - toFP(6), p.y - toFP(38), p.w + toFP(12), toFP(40)];
+    return [cx - toFP(11), p.y - toFP(48), toFP(22), toFP(48)];
   }
   if (p.slashDir === 2) {
-    // Diagonal downward Silksong pogo sweep
-    const x = p.facing > 0 ? p.x + toFP(2) : p.x + p.w - toFP(42);
-    return [x, p.y + toFP(10), toFP(40), toFP(38)];
+    const x = p.facing > 0 ? p.x + toFP(2) : p.x + p.w - toFP(38);
+    return [x, p.y + toFP(8), toFP(36), toFP(38)];
   }
-  // Forward needle crescent
-  const x = p.facing > 0 ? p.x + p.w - toFP(4) : p.x - toFP(38);
-  return [x, p.y - toFP(2), toFP(42), p.h + toFP(4)];
+  const reach = 54 + (p.slashComboStep === 2 ? 4 : 0);
+  const x = p.facing > 0 ? p.x + p.w - toFP(4) : p.x + toFP(4) - toFP(reach);
+  return [x, p.y + toFP(6), toFP(reach), toFP(16)];
 }
 
 function damagePlayer(
@@ -407,6 +785,7 @@ function damagePlayer(
 
   p.hp -= 1;
   p.bindTicks = 0;
+  dropStyleRankOnDamage(state);
   state.hitsTaken += 1;
   state.comboHeat = Math.trunc(state.comboHeat / 2);
   state.multiplier = heatToMultiplier(state.comboHeat);
@@ -535,18 +914,47 @@ function damageBoss(
   method: 'stomp' | 'dash' | 'crate' | 'needle',
   events: SimEvent[],
   collectEvents: boolean,
-  wasChargeParry = false
+  wasChargeParry = false,
+  weapon: WeaponId = state.player.weapon,
+  comboStep = state.player.slashComboStep,
+  attackKind: AttackKind = method === 'crate'
+    ? 'crate_crush'
+    : method === 'dash'
+      ? 'dash_strike'
+      : method === 'stomp'
+        ? 'stomp'
+        : state.player.slashAttackKind
 ): void {
   if (!boss.alive || boss.invulnTicks > 0) return;
   const prevPhase = boss.phase;
   boss.hp = Math.max(0, boss.hp - dmg);
-  boss.invulnTicks = method === 'needle' ? 28 : 42;
+  boss.invulnTicks = method === 'needle' ? (weapon === 0 ? 18 : weapon === 1 ? 24 : 30) : 38;
   boss.hitFlashTicks = 14;
   bumpCombo(state, dmg >= 2 ? 3 : 2);
   const basePts = method === 'crate' ? 420 : wasChargeParry ? 380 : dmg >= 2 ? 340 : 240;
   const pts = awardScore(state, basePts);
-  const bx = fromFP(boss.x + (boss.w >> 1));
-  const by = fromFP(boss.y + (boss.h >> 1));
+  const hitXFP = boss.x + (boss.w >> 1);
+  const hitYFP = boss.y + (boss.h >> 1);
+  const bx = fromFP(hitXFP);
+  const by = fromFP(hitYFP);
+
+  const styleBase =
+    method === 'crate'
+      ? 185
+      : method === 'stomp'
+        ? wasChargeParry ? 195 : 135
+        : method === 'dash'
+          ? 112
+          : getWeaponProfile(weapon, 0).style + dmg * 20;
+  const styleKey =
+    method === 'crate'
+      ? 700
+      : method === 'stomp'
+        ? 710
+        : method === 'dash'
+          ? 720
+          : attackKindCode(attackKind);
+  addConfirmedStyle(state, styleBase, styleKey, weapon, events, collectEvents, hitXFP, hitYFP, true);
 
   if (boss.hp <= 0) {
     boss.alive = false;
@@ -571,18 +979,32 @@ function damageBoss(
       3,
       events,
       collectEvents,
-      boss.x + (boss.w >> 1),
-      boss.y + (boss.h >> 1),
+      hitXFP,
+      hitYFP,
       true
     );
     return;
   }
 
-  state.hitstopTicks = Math.max(state.hitstopTicks, dmg >= 2 ? 6 : 4);
+  state.hitstopTicks = Math.max(
+    state.hitstopTicks,
+    method === 'needle' ? getWeaponProfile(weapon, 0).hitstop : dmg >= 2 ? 6 : 4
+  );
   if (method === 'crate') state.crateKills += 1;
 
   if (collectEvents) {
-    events.push({ type: 'boss_hit', x: bx, y: by, dmg, hpLeft: boss.hp, method, points: pts });
+    events.push({
+      type: 'boss_hit',
+      x: bx,
+      y: by,
+      dmg,
+      hpLeft: boss.hp,
+      method,
+      weapon,
+      comboStep,
+      attackKind,
+      points: pts,
+    });
   }
 
   if (method === 'crate' || wasChargeParry || dmg >= 2) {
@@ -602,7 +1024,8 @@ function damageBoss(
   }
 
   // Deterministic phase escalation (Phase 1: 8-6, Phase 2: 5-3, Phase 3: 2-1)
-  const nextPhase: 1 | 2 | 3 = boss.hp <= 2 ? 3 : boss.hp <= 5 ? 2 : 1;
+  const nextPhase: 1 | 2 | 3 =
+    boss.hp <= Math.trunc((boss.maxHp * 18) / 100) ? 3 : boss.hp <= (boss.maxHp >> 1) ? 2 : 1;
   if (nextPhase > prevPhase) {
     boss.phase = nextPhase;
     state.hitstopTicks = Math.max(state.hitstopTicks, 7);
@@ -648,10 +1071,10 @@ function updateBoss(
   if (boss.hitFlashTicks > 0) boss.hitFlashTicks -= 1;
   if (boss.nearMissCd > 0) boss.nearMissCd -= 1;
 
-  // Engage once the player enters the Colossus Vault
+  // Engage once the player enters the Boss Vault (or Combo-Trial Warden Arena)
   if (!boss.engaged) {
     boss.gearAngle = (boss.gearAngle + 4) & ANGLE_MASK;
-    if (p.x >= toFP(1858)) {
+    if (p.x >= boss.engageX) {
       boss.engaged = true;
       boss.action = 'stalk';
       boss.actionTimer = 46;
@@ -729,26 +1152,40 @@ function updateBoss(
     const walkSpd = 270 + boss.phase * 65;
     boss.vx = approachInt(boss.vx, toPlayerDir * walkSpd, 64);
     if (boss.actionTimer <= 0) {
-      const cycle = boss.phase === 1 ? 2 : 3;
-      const pick = boss.attackIndex % cycle;
-      boss.attackIndex += 1;
-      boss.vx = 0;
-      boss.facing = toPlayerDir;
-      if (pick === 0) {
-        boss.action = 'charge_windup';
-        boss.actionTimer = 40 - boss.phase * 5;
-      } else if (pick === 1) {
-        boss.action = 'leap_windup';
-        boss.actionTimer = 34 - boss.phase * 4;
-        boss.targetX = clampInt(
-          pCx - (boss.w >> 1),
-          boss.arenaMinX + toFP(48),
-          boss.arenaMaxX - boss.w - toFP(48)
-        );
+      if (boss.warden) {
+        // Warden playbook: stalk-walk, then volley parryable bolts — no charge/leap.
+        const pick = boss.attackIndex % 2;
+        boss.attackIndex += 1;
+        boss.vx = 0;
+        if (pick === 1) {
+          boss.action = 'volley';
+          boss.shotsRemaining = boss.phase >= 3 ? 3 : 2;
+          boss.actionTimer = 24;
+        } else {
+          boss.actionTimer = 52 + boss.phase * 7;
+        }
       } else {
-        boss.action = 'volley';
-        boss.shotsRemaining = boss.phase >= 3 ? 3 : 2;
-        boss.actionTimer = 26;
+        const cycle = boss.phase === 1 ? 2 : 3;
+        const pick = boss.attackIndex % cycle;
+        boss.attackIndex += 1;
+        boss.vx = 0;
+        boss.facing = toPlayerDir;
+        if (pick === 0) {
+          boss.action = 'charge_windup';
+          boss.actionTimer = 40 - boss.phase * 5;
+        } else if (pick === 1) {
+          boss.action = 'leap_windup';
+          boss.actionTimer = 34 - boss.phase * 4;
+          boss.targetX = clampInt(
+            pCx - (boss.w >> 1),
+            boss.arenaMinX + toFP(48),
+            boss.arenaMaxX - boss.w - toFP(48)
+          );
+        } else {
+          boss.action = 'volley';
+          boss.shotsRemaining = boss.phase >= 3 ? 3 : 2;
+          boss.actionTimer = 26;
+        }
       }
     }
   } else if (boss.action === 'charge_windup') {
@@ -940,6 +1377,39 @@ export function stepSimulationInPlace(
   if (dashPressed) p.dashBufferTicks = DASH_BUFFER_TICKS;
   if (slashPressed) p.slashBufferTicks = SLASH_BUFFER_TICKS;
 
+  // Instant deterministic hot-swap between Needle / Thread-Whip / Bone-Hammer.
+  // Never grants Style/combo on swap itself — arms `pendingSwapCancelBonus` for confirmed hit!
+  let requestedWeapon: WeaponId | null = null;
+  if ((mask & INPUT_WEAPON_NEEDLE) !== 0) requestedWeapon = 0;
+  else if ((mask & INPUT_WEAPON_WHIP) !== 0) requestedWeapon = 1;
+  else if ((mask & INPUT_WEAPON_HAMMER) !== 0) requestedWeapon = 2;
+  if (requestedWeapon !== null && requestedWeapon !== p.weapon) {
+    const midComboOrRecovery =
+      p.slashWindupTicks > 0 ||
+      p.slashTicks > 0 ||
+      p.slashCooldown > 0 ||
+      state.styleComboHits > 0;
+    p.weapon = requestedWeapon;
+    p.weaponSwapCancelTicks = SWAP_CANCEL_WINDOW_TICKS;
+    p.weaponSwapFlashTicks = 16;
+    p.pendingSwapCancelBonus = midComboOrRecovery ? SWAP_CANCEL_STYLE_BONUS : 55;
+    p.slashComboStep = 0;
+    p.slashComboWindowTicks = 0;
+    if (p.slashHitIds.length > 0 || p.slashTicks <= 2) {
+      p.slashWindupTicks = 0;
+      p.slashTicks = 0;
+    }
+    p.slashCooldown = Math.min(p.slashCooldown, 2);
+    if (collectEvents) {
+      events.push({
+        type: 'weapon_swap',
+        x: fromFP(p.x + (p.w >> 1)),
+        y: fromFP(p.y + (p.h >> 1)),
+        weapon: requestedWeapon,
+      });
+    }
+  }
+
   if (state.hitstopTicks > 0) {
     state.hitstopTicks -= 1;
     return events;
@@ -951,10 +1421,47 @@ export function stepSimulationInPlace(
   if (p.slashBufferTicks > 0 && !slashPressed) p.slashBufferTicks -= 1;
   if (p.dashCooldown > 0) p.dashCooldown -= 1;
   if (p.slashCooldown > 0) p.slashCooldown -= 1;
+  if (p.slashComboWindowTicks > 0) {
+    p.slashComboWindowTicks -= 1;
+    if (p.slashComboWindowTicks === 0) p.slashComboStep = 0;
+  }
   if (p.dropThroughTicks > 0) p.dropThroughTicks -= 1;
   if (p.invulnTicks > 0) p.invulnTicks -= 1;
   if (p.wallJumpLockTicks > 0) p.wallJumpLockTicks -= 1;
   if (p.clutchCooldown > 0) p.clutchCooldown -= 1;
+  if (p.weaponSwapCancelTicks > 0) {
+    p.weaponSwapCancelTicks -= 1;
+    if (p.weaponSwapCancelTicks === 0 && p.slashWindupTicks === 0 && p.slashTicks === 0) {
+      p.pendingSwapCancelBonus = 0;
+    }
+  }
+  if (p.weaponSwapFlashTicks > 0) p.weaponSwapFlashTicks -= 1;
+  if (state.stylePulseTicks > 0) state.stylePulseTicks -= 1;
+
+  // Deterministic Style Gauge & HUD visibility decay (integer-only).
+  if (state.comboActiveTicks > 0) {
+    state.comboActiveTicks -= 1;
+    if (state.comboActiveTicks === 0 && state.styleGraceTicks === 0) {
+      state.styleGauge = 0;
+      state.styleRank = 0;
+      state.styleComboHits = 0;
+      state.styleSameCount = 0;
+    }
+  }
+  if (state.styleGraceTicks > 0) {
+    state.styleGraceTicks -= 1;
+  } else if (state.styleGauge > 0) {
+    const decayStep = STYLE_DECAY_PER_TICK + state.styleRank * 4;
+    state.styleGauge = Math.max(0, state.styleGauge - decayStep);
+    state.styleRank = styleRankFromGauge(state.styleGauge);
+    if (state.styleGauge === 0) {
+      state.styleComboHits = 0;
+      state.styleSameCount = 0;
+      state.comboActiveTicks = 0;
+    }
+  } else if (state.styleComboHits > 0) {
+    state.styleComboHits = 0;
+  }
 
   if (state.comboTimer > 0) {
     state.comboTimer -= 1;
@@ -1106,19 +1613,60 @@ export function stepSimulationInPlace(
     }
   }
 
-  // Update patrol drones & check physics crate impacts!
+  // Update armored moss-bugs: respawn cadence, HP/poise stagger, launch gravity, patrol & crate impacts
   for (let i = 0; i < state.drones.length; i++) {
     const d = state.drones[i];
-    if (!d.alive) continue;
+    if (!d.alive) {
+      // Combo-trial husks respawn ahead of the player for endless combo chains.
+      if (d.respawnMax > 0) {
+        d.respawnIn -= 1;
+        if (d.respawnIn <= 0) {
+          d.alive = true;
+          d.hp = d.maxHp;
+          d.poise = d.maxPoise;
+          d.staggerTicks = 0;
+          d.launchTicks = 0;
+          d.vy = 0;
+          d.hitFlashTicks = 0;
+          const respawnX = clampInt(state.player.x + toFP(200), d.minX, d.maxX - d.w);
+          d.x = respawnX;
+          d.y = d.floorY - d.h;
+          const baseDir = state.player.x + (state.player.w >> 1) <= respawnX ? 1 : -1;
+          d.vx = absInt(d.vx) === 0 ? baseDir * toFP(3) : baseDir * absInt(d.vx);
+          d.respawnMax -= 1;
+          d.respawnIn = 0;
+        }
+      }
+      continue;
+    }
     if (d.nearMissCd > 0) d.nearMissCd -= 1;
+    if (d.hitFlashTicks > 0) d.hitFlashTicks -= 1;
+    if (d.staggerTicks > 0) d.staggerTicks -= 1;
+    if (d.launchTicks > 0) d.launchTicks -= 1;
 
+    if (d.launchTicks > 0 || d.vy !== 0) {
+      d.vy = Math.min(MAX_FALL_SPEED_FP, d.vy + 118);
+      d.y += d.vy;
+      const restY = d.floorY - d.h;
+      if (d.y >= restY) {
+        d.y = restY;
+        d.vy = 0;
+        d.launchTicks = 0;
+        d.staggerTicks = Math.max(d.staggerTicks, 34);
+      }
+    }
+
+    if (d.staggerTicks > 0) {
+      // Knockback damping keeps staggered foes in the combo runway instead of flying away.
+      d.vx = approachInt(d.vx, 0, 28);
+    }
     d.x += d.vx;
     if (d.x <= d.minX) {
       d.x = d.minX;
-      d.vx = absInt(d.vx);
+      d.vx = d.staggerTicks > 0 ? 0 : absInt(d.vx);
     } else if (d.x + d.w >= d.maxX) {
       d.x = d.maxX - d.w;
-      d.vx = -absInt(d.vx);
+      d.vx = d.staggerTicks > 0 ? 0 : -absInt(d.vx);
     }
 
     // Check crate vs drone collision
@@ -1128,38 +1676,25 @@ export function stepSimulationInPlace(
       if (aabbOverlap(c.x, c.y, c.w, c.h, d.x, d.y, d.w, d.h)) {
         const fast = absInt(c.vx) >= CRATE_KO_SPEED_FP || c.vy >= CRATE_KO_SPEED_FP;
         if (fast) {
-          d.alive = false;
-          state.kills += 1;
-          state.crateKills += 1;
-          bumpCombo(state, 2);
-          const pts = awardScore(state, 250);
-          state.hitstopTicks = Math.max(state.hitstopTicks, 5);
-          c.vx = Math.trunc((c.vx * 65) / 100);
-          c.hitFlash = 10;
-          if (collectEvents) {
-            events.push({
-              type: 'drone_kill',
-              x: fromFP(d.x + (d.w >> 1)),
-              y: fromFP(d.y + (d.h >> 1)),
-              method: 'crate',
-              points: pts,
-            });
-          }
-          recordClutch(
+          const killed = damageDroneEnemy(
             state,
-            'CRATE_KO',
-            'CRATE KO',
-            `${fromFP(absInt(c.vx)).toFixed(1)} px/T`,
-            200,
-            3,
+            d,
+            4,
+            92,
+            'launch',
+            2,
+            0,
+            'crate_crush',
+            attackKeyForSlash(0, 2) + 40,
             events,
-            collectEvents,
-            d.x + (d.w >> 1),
-            d.y + (d.h >> 1),
-            true
+            collectEvents
           );
+          if (killed) state.crateKills += 1;
+          state.hitstopTicks = Math.max(state.hitstopTicks, 6);
+          c.vx = Math.trunc((c.vx * 55) / 100);
+          c.hitFlash = 10;
           break;
-        } else {
+        } else if (d.staggerTicks === 0) {
           // Gentle patrol turn-around off stationary crate
           if (d.vx > 0 && d.x < c.x) {
             d.x = c.x - d.w;
@@ -1243,6 +1778,7 @@ export function stepSimulationInPlace(
     bindPressed &&
     p.bindTicks === 0 &&
     p.dashTicks === 0 &&
+    p.slashWindupTicks === 0 &&
     p.slashTicks === 0 &&
     p.silk >= BIND_COST &&
     p.hp < p.maxHp
@@ -1262,19 +1798,28 @@ export function stepSimulationInPlace(
     }
   }
 
-  // Needle Slash trigger (Forward, Up, or Airborne Diagonal Down-Pogo!)
+  // Multi-Weapon Attack trigger (Needle Thrust, Thread-Whip Sweep, or Bone-Hammer Slam!)
   if (
     p.slashBufferTicks > 0 &&
     p.slashCooldown === 0 &&
+    p.slashWindupTicks === 0 &&
     p.slashTicks === 0 &&
     p.bindTicks === 0
   ) {
-    p.slashBufferTicks = 0;
-    p.slashTicks = SLASH_ACTIVE_TICKS;
-    p.slashCooldown = SLASH_COOLDOWN_TICKS;
-    p.slashHitIds = [];
     const sDir: SlashDir = !p.grounded && moveY > 0 ? 2 : moveY < 0 ? 1 : 0;
+    const profile = getWeaponProfile(p.weapon, sDir);
+    const nextStep = p.slashComboWindowTicks > 0 ? (p.slashComboStep + 1) % 3 : 0;
+    p.slashBufferTicks = 0;
+    p.slashComboStep = nextStep;
+    p.slashComboWindowTicks = profile.cooldown + 18;
+    p.slashWindupTicks = profile.windupTicks;
+    p.slashTicks = profile.activeTicks;
+    p.slashMaxTicks = profile.activeTicks;
+    const swapCancel = p.weaponSwapCancelTicks > 0 ? 6 : 0;
+    p.slashCooldown = Math.max(4, profile.cooldown - swapCancel);
+    p.slashHitIds = [];
     p.slashDir = sDir;
+    p.slashAttackKind = profile.attackKind;
     if (collectEvents) {
       events.push({
         type: 'slash',
@@ -1282,6 +1827,9 @@ export function stepSimulationInPlace(
         y: fromFP(p.y + (p.h >> 1)),
         dir: sDir,
         facing: p.facing,
+        weapon: p.weapon,
+        comboStep: nextStep,
+        attackKind: profile.attackKind,
       });
     }
   }
@@ -1903,17 +2451,42 @@ export function stepSimulationInPlace(
     }
   }
 
-  // 7b. Active Needle Slash combat, Pogo Bounce, Crate Strike & Bolt Parry
-  if (p.slashTicks > 0) {
+  // 7b. Multi-Weapon Windup Telegraph & Active Hitbox Resolution
+  if (p.slashWindupTicks > 0) {
+    p.slashWindupTicks -= 1;
+    if (p.weapon === 2 && p.grounded) {
+      p.vx = approachInt(p.vx, 0, 95);
+    }
+    if (p.slashWindupTicks === 0 && p.weapon === 2 && collectEvents) {
+      const impactX =
+        p.slashDir === 0
+          ? fromFP(p.x + (p.w >> 1)) + p.facing * 28
+          : fromFP(p.x + (p.w >> 1));
+      const impactY =
+        p.slashDir === 1
+          ? fromFP(p.y) - 24
+          : fromFP(p.y + p.h);
+      events.push({
+        type: 'hammer_impact',
+        x: impactX,
+        y: impactY,
+        facing: p.facing,
+        dir: p.slashDir,
+        comboStep: p.slashComboStep,
+        attackKind: p.slashAttackKind,
+      });
+    }
+  } else if (p.slashTicks > 0) {
     p.slashTicks -= 1;
-    const [sx, sy, sw, sh] = getNeedleSlashBox(p);
+    const [sx, sy, sw, sh] = getWeaponHitbox(p);
+    const profile = getWeaponProfile(p.weapon, p.slashDir);
     const isPogoSlash = p.slashDir === 2;
     let didPogo = false;
 
     const triggerPogo = (target: 'hazard' | 'drone' | 'crate' | 'boss', refX: number, refY: number) => {
       if (didPogo) return;
       didPogo = true;
-      p.vy = POGO_BOUNCE_VY_FP;
+      p.vy = p.weapon === 2 ? POGO_BOUNCE_VY_FP - 220 : POGO_BOUNCE_VY_FP;
       p.grounded = false;
       p.dashTicks = 0;
       p.airDashReady = true;
@@ -1922,12 +2495,26 @@ export function stepSimulationInPlace(
       p.supportPlatformId = 0;
       state.pogos += 1;
       grantSilk(p, 1);
+      const isStandalonePogo = target === 'hazard' || target === 'crate';
+      addConfirmedStyle(
+        state,
+        target === 'boss' ? 92 : isStandalonePogo ? 96 : 68,
+        1000 + p.weapon,
+        p.weapon,
+        events,
+        collectEvents,
+        refX,
+        refY,
+        isStandalonePogo
+      );
       if (collectEvents) {
         events.push({
           type: 'pogo',
           x: fromFP(p.x + (p.w >> 1)),
           y: fromFP(p.y + p.h),
           target,
+          weapon: p.weapon,
+          attackKind: p.slashAttackKind,
         });
       }
       if (target === 'hazard' || target === 'boss') {
@@ -1946,54 +2533,63 @@ export function stepSimulationInPlace(
       }
     };
 
-    // Slash vs Drones
+    // Weapon Attack vs Armored Moss-Bugs / Shells
     for (let i = 0; i < state.drones.length; i++) {
       const d = state.drones[i];
       if (!d.alive || p.slashHitIds.includes(d.id)) continue;
       if (aabbOverlap(sx, sy, sw, sh, d.x, d.y, d.w, d.h)) {
         p.slashHitIds.push(d.id);
-        d.alive = false;
-        state.kills += 1;
-        grantSilk(p, 2);
-        bumpCombo(state, 2);
-        const pts = awardScore(state, 200);
-        state.hitstopTicks = Math.max(state.hitstopTicks, 3);
-        if (collectEvents) {
-          events.push({
-            type: 'drone_kill',
-            x: fromFP(d.x + (d.w >> 1)),
-            y: fromFP(d.y + (d.h >> 1)),
-            method: 'needle',
-            points: pts,
-          });
-        }
+        const attackKey = attackKeyForSlash(p.slashDir, p.weapon);
+        const kbMode = isPogoSlash && p.weapon !== 2 ? 'pierce' : profile.knockbackMode;
+        damageDroneEnemy(
+          state,
+          d,
+          profile.damage,
+          profile.poise,
+          kbMode,
+          p.weapon,
+          p.slashComboStep,
+          p.slashAttackKind,
+          attackKey,
+          events,
+          collectEvents
+        );
+        state.hitstopTicks = Math.max(state.hitstopTicks, profile.hitstop);
         if (isPogoSlash) {
           triggerPogo('drone', d.x + (d.w >> 1), d.y + (d.h >> 1));
-        } else if (p.grounded) {
-          p.vx = approachInt(p.vx, -p.facing * 480, 480);
+        } else if (p.weapon === 2) {
+          if (p.grounded) p.vx = approachInt(p.vx, -p.facing * 220, 220);
+        } else if (p.weapon === 0 && p.grounded) {
+          p.vx = approachInt(p.vx, -p.facing * 160, 160);
         }
       }
     }
 
-    // Slash vs Crates (needle launch or pogo!)
+    // Weapon Attack vs Crates (Bone-Hammer crushes crates harder!)
     for (let i = 0; i < state.crates.length; i++) {
       const c = state.crates[i];
       if (!c.active || p.slashHitIds.includes(c.id)) continue;
       if (aabbOverlap(sx, sy, sw, sh, c.x, c.y, c.w, c.h)) {
         p.slashHitIds.push(c.id);
         const dir = c.x + (c.w >> 1) >= p.x + (p.w >> 1) ? 1 : -1;
-        c.vx = dir * CRATE_DASH_IMPULSE_FP;
-        c.vy = p.slashDir === 1 ? -1950 : Math.min(c.vy, -320);
+        const crateImpulse =
+          p.weapon === 2
+            ? CRATE_DASH_IMPULSE_FP + 680
+            : p.weapon === 1
+              ? CRATE_DASH_IMPULSE_FP - 280
+              : CRATE_DASH_IMPULSE_FP;
+        c.vx = dir * crateImpulse;
+        c.vy = p.slashDir === 1 ? -1950 : p.weapon === 2 ? -640 : Math.min(c.vy, -320);
         c.grounded = false;
         c.hitFlash = 10;
         grantSilk(p, 1);
-        state.hitstopTicks = Math.max(state.hitstopTicks, 2);
+        state.hitstopTicks = Math.max(state.hitstopTicks, p.weapon === 2 ? 4 : 2);
         if (collectEvents) {
           events.push({
             type: 'crate_hit',
             x: fromFP(c.x + (c.w >> 1)),
             y: fromFP(c.y + (c.h >> 1)),
-            speed: fromFP(CRATE_DASH_IMPULSE_FP),
+            speed: fromFP(crateImpulse),
           });
         }
         if (isPogoSlash) {
@@ -2016,7 +2612,7 @@ export function stepSimulationInPlace(
       }
     }
 
-    // Slash Parry vs Boss Bolts
+    // Weapon Parry vs Boss Bolts (Thread-Whip's wide ribbon parries with bonus Style!)
     for (let i = state.bossProjectiles.length - 1; i >= 0; i--) {
       const pr = state.bossProjectiles[i];
       if (!pr.active || pr.kind !== 'bolt' || p.slashHitIds.includes(pr.id)) continue;
@@ -2027,18 +2623,31 @@ export function stepSimulationInPlace(
         grantSilk(p, 2);
         bumpCombo(state, 2);
         awardScore(state, 160);
-        state.hitstopTicks = Math.max(state.hitstopTicks, 3);
+        addConfirmedStyle(
+          state,
+          p.weapon === 1 ? 165 : 140,
+          2000 + p.weapon,
+          p.weapon,
+          events,
+          collectEvents,
+          pr.x + (pr.w >> 1),
+          pr.y + (pr.h >> 1),
+          true
+        );
+        state.hitstopTicks = Math.max(state.hitstopTicks, p.weapon === 2 ? 5 : 3);
         if (collectEvents) {
           events.push({
             type: 'parry',
             x: fromFP(pr.x + (pr.w >> 1)),
             y: fromFP(pr.y + (pr.h >> 1)),
+            weapon: p.weapon,
+            attackKind: p.slashAttackKind,
           });
         }
         recordClutch(
           state,
           'NEAR_MISS',
-          'NEEDLE PARRY',
+          p.weapon === 1 ? 'WHIP PARRY' : p.weapon === 2 ? 'HAMMER CRUSH' : 'NEEDLE PARRY',
           'bolt deflected',
           170,
           3,
@@ -2050,29 +2659,45 @@ export function stepSimulationInPlace(
       }
     }
 
-    // Slash vs Boss Monster
+    // Weapon Attack vs Boss Monster (scaled per weapon: Needle 1, Whip 2, Hammer 3; +1 when stunned!)
     if (state.boss && state.boss.alive && !p.slashHitIds.includes(state.boss.id)) {
       const b = state.boss;
       if (aabbOverlap(sx, sy, sw, sh, b.x, b.y, b.w, b.h)) {
         p.slashHitIds.push(b.id);
         grantSilk(p, 2);
-        const dmg = b.action === 'stunned' ? 2 : 1;
+        const baseWeaponDmg = p.weapon === 2 ? 3 : p.weapon === 1 ? 2 : 1;
+        const dmg = baseWeaponDmg + (b.action === 'stunned' ? 1 : 0);
         if (b.invulnTicks === 0) {
-          damageBoss(state, b, dmg, 'needle', events, collectEvents, false);
+          damageBoss(
+            state,
+            b,
+            dmg,
+            'needle',
+            events,
+            collectEvents,
+            false,
+            p.weapon,
+            p.slashComboStep,
+            p.slashAttackKind
+          );
         }
         if (isPogoSlash) {
           p.invulnTicks = Math.max(p.invulnTicks, 18);
           triggerPogo('boss', b.x + (b.w >> 1), b.y + toFP(12));
         } else {
           const away = p.x + (p.w >> 1) < b.x + (b.w >> 1) ? -1 : 1;
-          p.vx = away * 760;
+          p.vx = away * (p.weapon === 0 ? 480 : p.weapon === 1 ? 380 : 680);
           p.invulnTicks = Math.max(p.invulnTicks, 12);
         }
       }
     }
+
+    if (p.slashTicks === 0 && p.slashHitIds.length === 0 && p.weaponSwapCancelTicks === 0) {
+      p.pendingSwapCancelBonus = 0;
+    }
   }
 
-  // 8. Patrol Drone interactions (stomp from above, dash-strike, or hurt/near-miss)
+  // 8. Armored Moss-Bug body interactions (stomp, dash-strike, or contact damage)
   for (let i = 0; i < state.drones.length; i++) {
     const d = state.drones[i];
     if (!d.alive) continue;
@@ -2081,25 +2706,27 @@ export function stepSimulationInPlace(
       const isStomp = p.vy > 0 && p.y + p.h <= d.y + toFP(16);
       const isDashStrike = p.dashTicks > 0;
       if (isStomp || isDashStrike) {
-        d.alive = false;
-        state.kills += 1;
+        const killed = damageDroneEnemy(
+          state,
+          d,
+          2,
+          isDashStrike ? 46 : 40,
+          isDashStrike ? 'launch' : 'pierce',
+          isDashStrike ? 0 : p.weapon,
+          0,
+          isDashStrike ? 'dash_strike' : 'stomp',
+          isDashStrike ? 610 : 620,
+          events,
+          collectEvents
+        );
         p.airDashReady = true;
         p.dashCooldown = Math.min(p.dashCooldown, 4);
-        bumpCombo(state, 2);
-        const pts = awardScore(state, isDashStrike ? 220 : 180);
-        state.hitstopTicks = Math.max(state.hitstopTicks, isDashStrike ? 4 : 3);
         if (isStomp) {
           p.vy = jumpHeld === 1 ? STOMP_BOUNCE_VY_FP - 320 : STOMP_BOUNCE_VY_FP;
           p.grounded = false;
         }
-        if (collectEvents) {
-          events.push({
-            type: 'drone_kill',
-            x: fromFP(d.x + (d.w >> 1)),
-            y: fromFP(d.y + (d.h >> 1)),
-            method: isDashStrike ? 'dash' : 'stomp',
-            points: pts,
-          });
+        if (killed && isStomp) {
+          // Kill event already emitted by shared damage function.
         }
       } else {
         damagePlayer(state, false, events, collectEvents);
@@ -2188,8 +2815,9 @@ export function stepSimulationInPlace(
   if (state.boss && state.boss.alive) {
     const b = state.boss;
     // Soft vault entrance lock once the boss battle is engaged
-    if (b.engaged && p.x < toFP(1848)) {
-      p.x = toFP(1848);
+    const lockX = b.engageX - toFP(10);
+    if (b.engaged && p.x < lockX) {
+      p.x = lockX;
       if (p.vx < 0) p.vx = 0;
     }
 
@@ -2260,6 +2888,17 @@ export function stepSimulationInPlace(
         pr.active = false;
         state.bossProjectiles.splice(i, 1);
         awardScore(state, 90);
+        addConfirmedStyle(
+          state,
+          95,
+          2100,
+          p.weapon,
+          events,
+          collectEvents,
+          pr.x + (pr.w >> 1),
+          pr.y + (pr.h >> 1),
+          true
+        );
         if (collectEvents) {
           events.push({
             type: 'crate_hit',
@@ -2392,6 +3031,19 @@ export function hashState(s: SimState): number {
   h = hashMixInt(h, s.shardsTaken);
   h = hashMixInt(h, s.clutchCount);
   h = hashMixInt(h, s.clutchScore);
+  h = hashMixInt(h, s.styleGauge);
+  h = hashMixInt(h, s.styleRank);
+  h = hashMixInt(h, s.styleComboHits);
+  h = hashMixInt(h, s.styleGraceTicks);
+  h = hashMixInt(h, s.stylePulseTicks);
+  h = hashMixInt(h, s.comboActiveTicks);
+  h = hashMixInt(h, s.lastHitTick);
+  h = hashMixInt(h, s.styleLastWeapon);
+  h = hashMixInt(h, s.styleLastAttack);
+  h = hashMixInt(h, s.styleSameCount);
+  for (let i = 0; i < s.styleHistory.length; i++) h = hashMixInt(h, s.styleHistory[i]);
+  h = hashMixInt(h, s.peakStyleRank);
+  h = hashMixInt(h, s.peakStyleComboHits);
   h = hashMixInt(h, s.jumps);
   h = hashMixInt(h, s.coyoteJumps);
   h = hashMixInt(h, s.wallJumps);
@@ -2419,9 +3071,18 @@ export function hashState(s: SimState): number {
   h = hashMixInt(h, p.dashTicks);
   h = hashMixInt(h, p.dashCooldown);
   h = hashMixInt(h, p.airDashReady ? 1 : 0);
+  h = hashMixInt(h, p.slashWindupTicks);
   h = hashMixInt(h, p.slashTicks);
+  h = hashMixInt(h, p.slashMaxTicks);
   h = hashMixInt(h, p.slashCooldown);
   h = hashMixInt(h, p.slashDir);
+  h = hashMixInt(h, p.slashComboStep);
+  h = hashMixInt(h, p.slashComboWindowTicks);
+  h = hashMixInt(h, attackKindCode(p.slashAttackKind));
+  h = hashMixInt(h, p.weapon);
+  h = hashMixInt(h, p.weaponSwapCancelTicks);
+  h = hashMixInt(h, p.weaponSwapFlashTicks);
+  h = hashMixInt(h, p.pendingSwapCancelBonus);
   h = hashMixInt(h, p.bindTicks);
   h = hashMixInt(h, p.silk);
   h = hashMixInt(h, p.invulnTicks);
@@ -2463,7 +3124,15 @@ export function hashState(s: SimState): number {
     const d = s.drones[i];
     h = hashMixInt(h, d.alive ? 1 : 0);
     h = hashMixInt(h, d.x);
+    h = hashMixInt(h, d.y);
     h = hashMixInt(h, d.vx);
+    h = hashMixInt(h, d.vy);
+    h = hashMixInt(h, d.hp);
+    h = hashMixInt(h, d.maxHp);
+    h = hashMixInt(h, d.poise);
+    h = hashMixInt(h, d.staggerTicks);
+    h = hashMixInt(h, d.launchTicks);
+    h = hashMixInt(h, d.hitFlashTicks);
   }
 
   for (let i = 0; i < s.shards.length; i++) {
@@ -2491,6 +3160,8 @@ export function hashState(s: SimState): number {
     h = hashMixInt(h, b.invulnTicks);
     h = hashMixInt(h, b.crateRespawnTimer);
     h = hashMixInt(h, b.shotsRemaining);
+    h = hashMixInt(h, b.warden ? 1 : 0);
+    h = hashMixInt(h, b.engageX);
   }
 
   for (let i = 0; i < s.bossProjectiles.length; i++) {

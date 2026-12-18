@@ -106,9 +106,10 @@ class SoundEngine {
     }
   }
 
-  handleEvents(events: SimEvent[], volumeScale = 1): void {
+  handleEvents(events: SimEvent[], volumeScale = 1, styleRank = 0): void {
     if (!this.ready() || volumeScale <= 0) return;
     const v = Math.min(1, volumeScale);
+    const rankPitch = [1, 1.059, 1.122, 1.189, 1.26, 1.335, 1.414][Math.max(0, Math.min(6, styleRank))];
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       switch (ev.type) {
@@ -134,9 +135,29 @@ class SoundEngine {
           this.tone(420, 145, 0.085, 'sawtooth', 0.048 * v);
           break;
 
-        case 'slash':
-          this.noise(0.055, ev.dir === 2 ? 3200 : 2700, 1.8, 0.075 * v);
-          this.tone(ev.dir === 1 ? 760 : 620, 290, 0.055, 'triangle', 0.052 * v);
+        case 'slash': {
+          const stepMul = 1 + ev.comboStep * 0.07;
+          if (ev.weapon === 0) {
+            // Needle: crisp high-velocity metallic thrust
+            this.noise(0.042, 3600, 2.4, 0.068 * v);
+            this.tone((ev.dir === 1 ? 1080 : 940) * stepMul, 1540 * stepMul, 0.048, 'triangle', 0.055 * v);
+          } else if (ev.weapon === 1) {
+            // Thread-Whip: sweeping silk ribbon whoosh + lash snap
+            this.noise(0.085, 2150, 1.4, 0.078 * v);
+            this.tone(360 * stepMul, 1120 * stepMul, 0.078, 'sine', 0.055 * v);
+            this.tone(1680, 920, 0.032, 'triangle', 0.045 * v, 0.04);
+          } else {
+            // Bone-Hammer: deep heavy overhead windup whoosh
+            this.noise(0.095, 720, 1.1, 0.072 * v);
+            this.tone(210, 92, 0.095, 'sawtooth', 0.058 * v);
+          }
+          break;
+        }
+
+        case 'hammer_impact':
+          this.noise(0.15, 540, 0.85, 0.125 * v);
+          this.tone(138, 38, 0.2, 'sine', 0.125 * v);
+          this.tone(240, 68, 0.13, 'sawtooth', 0.075 * v);
           break;
 
         case 'pogo':
@@ -196,14 +217,44 @@ class SoundEngine {
 
         case 'drone_kill':
           this.noise(0.11, 2300, 1.2, 0.095 * v);
-          this.tone(ev.method === 'crate' ? 320 : 260, 95, 0.11, 'sawtooth', 0.058 * v);
-          this.tone(783.99, 1046.5, 0.14, 'triangle', 0.065 * v, 0.018);
+          this.tone((ev.method === 'crate' ? 320 : 260) * rankPitch, 95, 0.11, 'sawtooth', 0.058 * v);
+          this.tone(783.99 * rankPitch, 1046.5 * rankPitch, 0.14, 'triangle', 0.065 * v, 0.018);
+          break;
+
+        case 'enemy_hit': {
+          const stepBoost = 1 + ev.comboStep * 0.06;
+          if (ev.weapon === 0) {
+            this.noise(0.04, 3100, 2.0, 0.052 * v);
+            this.tone(780 * rankPitch * stepBoost, 1180 * rankPitch, 0.055, 'triangle', 0.05 * v);
+          } else if (ev.weapon === 1) {
+            this.noise(0.06, 1950, 1.5, 0.065 * v);
+            this.tone(520 * rankPitch * stepBoost, 340 * rankPitch, 0.075, 'sawtooth', 0.046 * v);
+          } else {
+            this.noise(0.095, 860, 0.95, 0.105 * v);
+            this.tone(195 * rankPitch, 56, 0.12, 'sawtooth', 0.078 * v);
+            this.tone(390 * rankPitch * stepBoost, 180, 0.09, 'square', 0.045 * v, 0.012);
+          }
+          break;
+        }
+
+        case 'weapon_swap':
+          this.tone(520, ev.weapon === 2 ? 210 : ev.weapon === 1 ? 390 : 760, 0.07, 'triangle', 0.05 * v);
+          break;
+
+        case 'style_rank':
+          this.tone(523.25 * rankPitch, 1046.5 * rankPitch, 0.16, 'triangle', 0.07 * v);
+          this.tone(783.99 * rankPitch, 1567.98 * rankPitch, 0.2, 'sine', 0.045 * v, 0.05);
+          break;
+
+        case 'poise_break':
+          this.noise(0.12, 720, 0.8, 0.11 * v);
+          this.tone(150, 48, 0.18, 'sawtooth', 0.08 * v);
           break;
 
         case 'boss_hit':
           this.noise(0.14, 1500, 1.0, 0.115 * v);
-          this.tone(ev.dmg >= 2 ? 220 : 280, 62, 0.17, 'sawtooth', 0.088 * v);
-          this.tone(659.25, ev.dmg >= 2 ? 1174.66 : 987.77, 0.16, 'triangle', 0.072 * v, 0.02);
+          this.tone((ev.dmg >= 2 ? 220 : 280) * rankPitch, 62, 0.17, 'sawtooth', 0.088 * v);
+          this.tone(659.25 * rankPitch, (ev.dmg >= 2 ? 1174.66 : 987.77) * rankPitch, 0.16, 'triangle', 0.072 * v, 0.02);
           break;
 
         case 'boss_slam':

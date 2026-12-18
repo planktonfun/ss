@@ -19,8 +19,12 @@ import {
   INPUT_RIGHT,
   INPUT_SLASH,
   INPUT_UP,
+  INPUT_WEAPON_HAMMER,
+  INPUT_WEAPON_NEEDLE,
+  INPUT_WEAPON_WHIP,
   MAX_FALL_SPEED_FP,
   SimState,
+  WeaponId,
 } from './types';
 
 function hasGroundAhead(state: SimState, probeX: number, footY: number, maxDropPx = 42): boolean {
@@ -176,10 +180,24 @@ function computeBossFightInput(state: SimState): number {
   const canFreshDash =
     p.prevDashHeld === 0 && p.dashCooldown === 0 && p.dashTicks === 0 && (p.grounded || p.airDashReady);
   const canFreshSlash =
-    p.prevSlashHeld === 0 && p.slashCooldown === 0 && p.slashTicks === 0 && p.bindTicks === 0;
+    p.prevSlashHeld === 0 &&
+    p.slashCooldown === 0 &&
+    p.slashWindupTicks === 0 &&
+    p.slashTicks === 0 &&
+    p.bindTicks === 0;
+  const bossCycle: WeaponId[] = [1, 2, 0];
+  const bossWeapon: WeaponId = bossCycle[(state.styleComboHits + state.pogos) % 3];
+  const bossWeaponBit =
+    bossWeapon === 2 ? INPUT_WEAPON_HAMMER : bossWeapon === 1 ? INPUT_WEAPON_WHIP : INPUT_WEAPON_NEEDLE;
+  const bossWeaponMask = p.weapon === bossWeapon ? 0 : bossWeaponBit;
   const canFreshBind =
-    p.prevBindHeld === 0 && p.bindTicks === 0 && p.dashTicks === 0 && p.slashTicks === 0 &&
-    p.silk >= BIND_COST && p.hp < p.maxHp;
+    p.prevBindHeld === 0 &&
+    p.bindTicks === 0 &&
+    p.dashTicks === 0 &&
+    p.slashWindupTicks === 0 &&
+    p.slashTicks === 0 &&
+    p.silk >= BIND_COST &&
+    p.hp < p.maxHp;
 
   if (p.bindTicks > 0) return 0;
 
@@ -194,8 +212,8 @@ function computeBossFightInput(state: SimState): number {
     if (!approaching) continue;
     const verticalThreat = pr.y < footY + toFP(6) && pr.y + pr.h > p.y - toFP(4);
     if (verticalThreat) {
-      if (pr.kind === 'bolt' && canFreshSlash && absInt(pdx) < toFP(46)) {
-        return (pdx >= 0 ? INPUT_RIGHT : INPUT_LEFT) | INPUT_SLASH;
+      if (pr.kind === 'bolt' && canFreshSlash && absInt(pdx) < toFP(56)) {
+        return (pdx >= 0 ? INPUT_RIGHT : INPUT_LEFT) | INPUT_SLASH | bossWeaponMask;
       }
       if (p.coyoteTicks > 0 && canFreshJump) {
         return (b.invulnTicks === 0 && b.action === 'stunned' ? towardBoss : 0) | INPUT_JUMP;
@@ -324,12 +342,12 @@ function computeBossFightInput(state: SimState): number {
     }
     // Steer directly onto crown when above boss & trigger Silksong Needle Pogo!
     if (footY <= b.y + toFP(28)) {
-      const pogo = canFreshSlash && footY >= b.y - toFP(24) && absDx < toFP(54) ? INPUT_DOWN | INPUT_SLASH : 0;
-      return (absDx < toFP(16) ? 0 : towardBoss) | pogo;
+      const pogo = canFreshSlash && footY >= b.y - toFP(24) && absDx < toFP(60) ? INPUT_DOWN | INPUT_SLASH | bossWeaponMask : 0;
+      return ((absDx < toFP(16) ? 0 : towardBoss) | pogo);
     }
     // Crisp forward Needle Slash when right next to boss
-    if (canFreshSlash && absDx < toFP(56) && footY > b.y + toFP(12) && p.y < b.y + b.h && b.invulnTicks === 0) {
-      return towardBoss | INPUT_SLASH;
+    if (canFreshSlash && absDx < toFP(70) && footY > b.y + toFP(12) && p.y < b.y + b.h && b.invulnTicks === 0) {
+      return towardBoss | INPUT_SLASH | bossWeaponMask;
     }
     // If descending on the side at dash range, dash-strike cleanly (boss rebounds us safely!)
     if (canFreshDash && absDx < toFP(125) && footY > b.y + toFP(28)) {
@@ -343,8 +361,10 @@ function computeBossFightInput(state: SimState): number {
   }
 
   // Grounded approach when boss is vulnerable (stunned / stalk / volley)
+  if (canFreshSlash && absDx <= toFP(78) && b.invulnTicks === 0) {
+    return towardBoss | INPUT_SLASH | bossWeaponMask;
+  }
   if (b.action === 'stunned' && absDx <= toFP(135) && canFreshJump) {
-    // Leap for a juicy 2-DMG crown stomp!
     return towardBoss | INPUT_JUMP;
   }
   if (absDx <= toFP(122) && canFreshDash) {
@@ -370,12 +390,218 @@ function computeBossFightInput(state: SimState): number {
 
 /**
  * Pure deterministic integer platformer autopilot bot.
- * Navigates all 5 courses (Calibration, Switchyard, Redline, Overclock, and Colossus Boss)
- * from start to finish with real coyote saves, crate-dash KOs, wall-jumps, hazard prediction,
- * and multi-phase boss combat.
+ * Navigates all courses (Moss Grotto, Bonebottom, Marrow Steps, Deep Docks, Moss Titan,
+ * and the Silkstorm Trial) from start to finish with real coyote saves, crate-dash KOs,
+ * wall-jumps, hazard prediction, multi-phase boss combat and dedicated multi-weapon combo chains.
  */
+const TRIAL_WEAPON_ROTATION: WeaponId[] = [2, 1, 0]; // Bone-Hammer launcher → Thread-Whip pull → Needle pierce
+
+function weaponBitFor(w: WeaponId): number {
+  return w === 2 ? INPUT_WEAPON_HAMMER : w === 1 ? INPUT_WEAPON_WHIP : INPUT_WEAPON_NEEDLE;
+}
+
+/**
+ * Dedicated deterministic high-Style controller for LV06 — Silkstorm Trial.
+ * Chains Bone-Hammer launches, Thread-Whip pulls, Needle thrusts/up-slashes/pogos,
+ * swap-cancels, and Warden bolt parries to reliably hit SSS rank and clear the course.
+ */
+function computeComboTrialInput(state: SimState): number {
+  const p = state.player;
+  const px = p.x;
+  const frontX = px + p.w;
+  const footY = p.y + p.h;
+  if (p.bindTicks > 0) return 0;
+
+  const canFreshJump = p.prevJumpHeld === 0;
+  const canFreshDash =
+    p.prevDashHeld === 0 && p.dashCooldown === 0 && p.dashTicks === 0 && (p.grounded || p.airDashReady);
+  const canFreshSlash =
+    p.prevSlashHeld === 0 &&
+    p.slashCooldown === 0 &&
+    p.slashWindupTicks === 0 &&
+    p.slashTicks === 0 &&
+    p.bindTicks === 0;
+  const canSwapCancelNow =
+    p.slashHitIds.length > 0 && p.slashWindupTicks === 0 && p.slashTicks > 0 && p.slashTicks <= 4;
+  const canFreshBind =
+    p.prevBindHeld === 0 &&
+    p.bindTicks === 0 &&
+    p.dashTicks === 0 &&
+    p.slashWindupTicks === 0 &&
+    p.slashTicks === 0 &&
+    p.silk >= BIND_COST &&
+    p.hp <= 3;
+
+  // Warden engaged: clear/juggle arena husks without taking body contact, then chain into Warden!
+  if (state.boss && state.boss.alive && state.boss.engaged) {
+    for (let i = 0; i < state.drones.length; i++) {
+      const d = state.drones[i];
+      if (!d.alive || d.x < toFP(1820)) continue;
+      const dx = (d.x + (d.w >> 1)) - (px + (p.w >> 1));
+      const adx = absInt(dx);
+      if (adx < toFP(74) && absInt((d.y + d.h) - footY) < toFP(64)) {
+        const towardD = dx >= 0 ? INPUT_RIGHT : INPUT_LEFT;
+        const awayD = dx >= 0 ? INPUT_LEFT : INPUT_RIGHT;
+        const nextW: WeaponId = adx < toFP(42) && d.staggerTicks === 0 ? 0 : TRIAL_WEAPON_ROTATION[state.styleComboHits % TRIAL_WEAPON_ROTATION.length];
+        const swapMask = p.weapon === nextW ? 0 : weaponBitFor(nextW);
+        if (canSwapCancelNow && swapMask !== 0) return awayD | swapMask;
+        if (canFreshSlash && adx <= toFP(62)) {
+          const dirMask = d.y + d.h < p.y + toFP(10) ? INPUT_UP : towardD;
+          return dirMask | INPUT_SLASH | swapMask;
+        }
+        if (adx < toFP(38)) {
+          if (p.coyoteTicks > 0 && canFreshJump && d.staggerTicks === 0) return awayD | INPUT_JUMP;
+          return awayD;
+        }
+      }
+    }
+    return computeBossFightInput(state);
+  }
+
+  // Warden defeated: steer into unlocked Goal Gate
+  if (state.boss && !state.boss.alive) {
+    const goalCx = state.goal.x + (state.goal.w >> 1);
+    const dir = px + (p.w >> 1) > goalCx ? INPUT_LEFT : INPUT_RIGHT;
+    if (p.grounded && footY < state.boss.floorY - toFP(30) && canFreshJump) {
+      return dir | INPUT_DOWN | INPUT_JUMP;
+    }
+    return dir;
+  }
+
+  // Safe Bind heal if low HP and clear of immediate contact
+  if (
+    canFreshBind &&
+    p.grounded &&
+    !state.drones.some((d) => d.alive && absInt(d.x - px) < toFP(130)) &&
+    hasGroundAhead(state, px + (p.w >> 1), footY, 24)
+  ) {
+    return INPUT_BIND;
+  }
+
+  // Pogo or hop over the spike strip between Sector 1 and Sector 2
+  for (let i = 0; i < state.hazards.length; i++) {
+    const hz = state.hazards[i];
+    if (hz.kind !== 'spike' || !hz.active) continue;
+    const dist = hz.x - frontX;
+    if (!p.grounded && p.vy >= 0 && canFreshSlash && frontX + toFP(12) > hz.x && px - toFP(8) < hz.x + hz.w && hz.y - footY <= toFP(30)) {
+      return INPUT_RIGHT | INPUT_DOWN | INPUT_SLASH;
+    }
+    if (dist > -toFP(4) && dist < toFP(32) && absInt(hz.y + hz.h - footY) < toFP(28)) {
+      if (p.coyoteTicks > 0 && canFreshJump) return INPUT_RIGHT | INPUT_JUMP;
+    }
+  }
+
+  // Locate nearest live enemy within active combo zone (both slightly behind or ahead!)
+  let target: import('./types').Drone | null = null;
+  let bestDist = toFP(260);
+  const pCx = px + (p.w >> 1);
+  for (let i = 0; i < state.drones.length; i++) {
+    const d = state.drones[i];
+    if (!d.alive) continue;
+    // Don't backtrack more than 70px for a respawn behind us
+    const signedDx = (d.x + (d.w >> 1)) - pCx;
+    if (signedDx < -toFP(70)) continue;
+    if (absInt((d.y + d.h) - footY) > toFP(88)) continue;
+    const adx = absInt(signedDx);
+    if (adx < bestDist) {
+      bestDist = adx;
+      target = d;
+    }
+  }
+
+  if (target) {
+    const tCx = target.x + (target.w >> 1);
+    const signedDx = tCx - pCx;
+    const adx = absInt(signedDx);
+    const toward = signedDx >= 0 ? INPUT_RIGHT : INPUT_LEFT;
+    const away = signedDx >= 0 ? INPUT_LEFT : INPUT_RIGHT;
+    // Use fast Needle/Whip if unstaggered enemy is closing inside 40px so 4-tick Hammer windup isn't interrupted
+    const rawDesired: WeaponId = TRIAL_WEAPON_ROTATION[state.styleComboHits % TRIAL_WEAPON_ROTATION.length];
+    const desiredW: WeaponId =
+      rawDesired === 2 && target.staggerTicks === 0 && adx < toFP(40) ? 1 : rawDesired;
+    const swapMask = p.weapon === desiredW ? 0 : weaponBitFor(desiredW);
+
+    // Execute mid-swing swap-cancel right after landing a hit!
+    if (canSwapCancelNow && swapMask !== 0) {
+      return (adx < toFP(36) ? away : 0) | swapMask;
+    }
+
+    // If enemy is launched high above us, jump & up-slash or aerial pogo!
+    const enemyHigh = target.launchTicks > 0 && target.y + target.h < footY - toFP(18);
+    if (enemyHigh && adx < toFP(56)) {
+      if (p.grounded && state.styleComboHits % 4 === 1 && canFreshJump) {
+        return toward | INPUT_JUMP;
+      }
+      if (canFreshSlash) {
+        return toward | INPUT_UP | INPUT_SLASH | swapMask;
+      }
+    }
+
+    // Airborne pogo weave when above enemy!
+    if (!p.grounded && footY <= target.y + toFP(16) && adx < toFP(48) && canFreshSlash) {
+      return toward | INPUT_DOWN | INPUT_SLASH | swapMask;
+    }
+
+    const reachPx = desiredW === 1 ? 64 : desiredW === 0 ? 54 : 48;
+    if (canFreshSlash && adx >= toFP(26) && adx <= toFP(reachPx)) {
+      const holdDir = adx < toFP(36) ? 0 : toward;
+      const useUp = target.launchTicks > 0 && adx <= toFP(38);
+      return (useUp ? holdDir | INPUT_UP : holdDir) | INPUT_SLASH | swapMask;
+    }
+
+    // Maintain crisp safe spacing outside the 24px contact box during cooldowns/windup!
+    if (adx < toFP(38)) {
+      if (adx < toFP(29) && target.staggerTicks === 0 && p.coyoteTicks > 0 && canFreshJump) {
+        return away | INPUT_JUMP;
+      }
+      return away;
+    }
+    if (adx > toFP(82) && adx < toFP(145) && canFreshDash && p.grounded) {
+      return toward | INPUT_DASH;
+    }
+    return adx <= toFP(44) ? 0 : toward;
+  }
+
+  // If a trial wave reinforcement is materializing right ahead within our grace window, hold stance ready!
+  if (p.grounded && state.styleComboHits > 0 && state.styleComboHits < 28) {
+    for (let i = 0; i < state.drones.length; i++) {
+      const d = state.drones[i];
+      if (!d.alive && d.respawnMax > 0 && d.respawnIn > 0 && d.respawnIn <= 85) {
+        if (d.maxX >= px - toFP(40) && d.minX <= px + toFP(260)) {
+          return 0;
+        }
+      }
+    }
+  }
+
+  // Hop cleanly up any solid step or wall lip ahead
+  if (canFreshJump) {
+    if (p.onWall === 1) return INPUT_RIGHT | INPUT_JUMP;
+    if (p.grounded) {
+      for (let i = 0; i < state.platforms.length; i++) {
+        const pl = state.platforms[i];
+        if (pl.kind === 'oneway' || (pl.kind === 'crumble' && pl.crumbleState === 2)) continue;
+        const stepDx = pl.x - frontX;
+        if (stepDx >= -toFP(2) && stepDx <= toFP(20) && pl.y < footY && pl.y >= p.y - toFP(48)) {
+          return INPUT_RIGHT | INPUT_JUMP;
+        }
+      }
+      if (!hasGroundAhead(state, frontX + toFP(6), footY, 34)) {
+        return INPUT_RIGHT | INPUT_JUMP;
+      }
+    }
+  }
+  if (!p.grounded && p.vy < -220) {
+    return INPUT_RIGHT | INPUT_JUMP;
+  }
+  return INPUT_RIGHT;
+}
+
 export function computeBotInput(state: SimState): number {
-  // Engage tactical Boss AI once inside the Colossus Vault
+  if (state.scenario === 10) {
+    return computeComboTrialInput(state);
+  }
+  // Engage tactical Boss AI once inside the Boss Vault
   if (state.boss && state.boss.alive && state.boss.engaged) {
     return computeBossFightInput(state);
   }
@@ -391,10 +617,22 @@ export function computeBotInput(state: SimState): number {
   const canFreshDash =
     p.prevDashHeld === 0 && p.dashCooldown === 0 && p.dashTicks === 0 && (p.grounded || p.airDashReady);
   const canFreshSlash =
-    p.prevSlashHeld === 0 && p.slashCooldown === 0 && p.slashTicks === 0 && p.bindTicks === 0;
+    p.prevSlashHeld === 0 &&
+    p.slashCooldown === 0 &&
+    p.slashWindupTicks === 0 &&
+    p.slashTicks === 0 &&
+    p.bindTicks === 0;
+  const routeCycle: WeaponId[] = [2, 1, 0];
+  const routeWeapon: WeaponId = routeCycle[(state.styleComboHits + state.pogos) % 3];
+  const routeWeaponMask = p.weapon === routeWeapon ? 0 : weaponBitFor(routeWeapon);
   const canFreshBind =
-    p.prevBindHeld === 0 && p.bindTicks === 0 && p.dashTicks === 0 && p.slashTicks === 0 &&
-    p.silk >= BIND_COST && p.hp < p.maxHp;
+    p.prevBindHeld === 0 &&
+    p.bindTicks === 0 &&
+    p.dashTicks === 0 &&
+    p.slashWindupTicks === 0 &&
+    p.slashTicks === 0 &&
+    p.silk >= BIND_COST &&
+    p.hp < p.maxHp;
 
   // Bind safely if missing masks and resting on solid ground away from immediate threats
   if (
@@ -546,8 +784,8 @@ export function computeBotInput(state: SimState): number {
     if (!d.alive) continue;
     const dx = d.x - frontX;
     if (dx > -toFP(4) && dx < toFP(58) && absInt(d.y + d.h - footY) < toFP(26)) {
-      if (canFreshSlash && dx < toFP(36)) {
-        return INPUT_RIGHT | INPUT_SLASH;
+      if (canFreshSlash && dx < toFP(44)) {
+        return INPUT_RIGHT | INPUT_SLASH | routeWeaponMask;
       }
       if (canFreshDash && dx < toFP(44) && isForwardDashSafe(state, px, py, p.w, p.h)) {
         return INPUT_RIGHT | INPUT_DASH;
@@ -627,7 +865,7 @@ export function computeBotInput(state: SimState): number {
             hz.y >= footY - toFP(6) &&
             hz.y <= footY + toFP(32)
           ) {
-            return INPUT_RIGHT | INPUT_DOWN | INPUT_SLASH;
+            return INPUT_RIGHT | INPUT_DOWN | INPUT_SLASH | routeWeaponMask;
           }
         }
       }

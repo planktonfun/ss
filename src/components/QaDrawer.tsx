@@ -16,6 +16,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { QaTestResult } from '../game/qa';
+import { STYLE_RANK_LABELS } from '../game/sim';
 import { SoakReport } from '../game/soak';
 import { ReplayTape, decodeTapeToken, encodeTapeToken } from '../game/replay';
 
@@ -101,7 +102,7 @@ export const QaDrawer: React.FC<QaDrawerProps> = ({
     } catch (err) {
       setTokenMsg({
         ok: false,
-        text: err instanceof Error ? err.message : 'Invalid TL3 token',
+        text: err instanceof Error ? err.message : 'Invalid TL5 token',
       });
     }
   };
@@ -246,7 +247,7 @@ export const QaDrawer: React.FC<QaDrawerProps> = ({
                         </span>
                       </div>
                       <div className="truncate font-mono-tech text-[8.5px] text-white/45">
-                        {level.victories}/{level.runsCompleted} clears · tape {level.bestTape.finalTick}T · ◆{level.totalClutches} · seeds {level.firstSeed}–{level.lastSeed}
+                        {level.victories}/{level.runsCompleted} clears · rank {STYLE_RANK_LABELS[level.peakStyleRank]} ({level.peakComboHits}h) · {level.bestTape.finalTick}T · seeds {level.firstSeed}–{level.lastSeed}
                       </div>
                     </div>
                   </div>
@@ -365,7 +366,7 @@ export const QaDrawer: React.FC<QaDrawerProps> = ({
       <div className="border-t border-white/10 bg-[#16191F] px-3.5 py-2.5">
         <div className="mb-1.5 flex items-center justify-between">
           <span className="font-mono-tech text-[10px] font-semibold tracking-wider text-white/55">
-            TL3 TAPE TOKEN (RLE + CRC)
+            TL5 TAPE TOKEN (RLE + CRC)
           </span>
           <button
             type="button"
@@ -385,7 +386,7 @@ export const QaDrawer: React.FC<QaDrawerProps> = ({
               setTokenInput(e.target.value);
               setTokenMsg(null);
             }}
-            placeholder="Paste TL3.<seed>.<scn>.<crc>..."
+            placeholder="Paste TL5.<seed>.<scn>.<crc>..."
             className="h-7 min-w-0 flex-1 rounded border border-white/12 bg-[#111418] px-2 font-mono-tech text-[10px] text-[#F4F0E6] placeholder:text-white/28 focus:border-[#FF4D1A] focus:outline-none"
           />
           <button

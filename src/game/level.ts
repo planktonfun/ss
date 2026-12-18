@@ -51,10 +51,19 @@ function makePlayer(xPx: number, yPx: number) {
     dashDirX: 256,
     dashDirY: 0,
     airDashReady: true,
+    slashWindupTicks: 0,
     slashTicks: 0,
+    slashMaxTicks: 6,
     slashCooldown: 0,
     slashDir: 0 as const,
+    slashComboStep: 0,
+    slashComboWindowTicks: 0,
+    slashAttackKind: 'needle_thrust' as const,
     slashHitIds: [] as number[],
+    weapon: 0 as const,
+    weaponSwapCancelTicks: 0,
+    weaponSwapFlashTicks: 0,
+    pendingSwapCancelBonus: 0,
     bindTicks: 0,
     silk: 4,
     maxSilk: MAX_SILK,
@@ -305,7 +314,22 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0): SimS
     });
   };
 
-  const addDrone = (x: number, floorY: number, minX: number, maxX: number, speedSubpx = 380) => {
+  const addDrone = (
+    x: number,
+    floorY: number,
+    minX: number,
+    maxX: number,
+    speedSubpx = 380,
+    opts?: { shell?: boolean; respawnMax?: number }
+  ) => {
+    let tierHp: number;
+    if (opts?.shell) {
+      // Armored shell foes: 13–16 HP
+      tierHp = 13 + rand(0, 3);
+    } else {
+      // Light husks: 7–10 HP
+      tierHp = 7 + (scenario === 9 ? 1 : 0) + rand(0, 3);
+    }
     drones.push({
       id: nextId++,
       x: toFP(x),
@@ -313,8 +337,19 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0): SimS
       w: toFP(26),
       h: toFP(24),
       vx: speedSubpx,
+      vy: 0,
       minX: toFP(minX),
       maxX: toFP(maxX),
+      floorY: toFP(floorY),
+      hp: tierHp,
+      maxHp: tierHp,
+      poise: 40 + tierHp * 4,
+      maxPoise: 40 + tierHp * 4,
+      staggerTicks: 0,
+      launchTicks: 0,
+      hitFlashTicks: 0,
+      respawnIn: 0,
+      respawnMax: opts?.respawnMax ?? 0,
       alive: true,
       nearMissCd: 0,
     });
@@ -696,8 +731,8 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0): SimS
       vx: 0,
       vy: 0,
       facing: -1,
-      hp: 8,
-      maxHp: 8,
+      hp: 16,
+      maxHp: 16,
       phase: 1,
       alive: true,
       engaged: false,
@@ -716,6 +751,8 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0): SimS
       nearMissCd: 0,
       nextProjId: 9000,
       shotsRemaining: 0,
+      warden: false,
+      engageX: toFP(1858),
     };
 
     // Sealed goal gate behind the boss — unlocks when Colossus is defeated!
@@ -756,7 +793,7 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0): SimS
     addSolid(540, 390, 360, 150);
     player = makePlayer(150, 360);
     goal = { x: toFP(820), y: toFP(306), w: toFP(40), h: toFP(84) };
-  } else {
+  } else if (scenario === 9) {
     // scenario === 9 (SLK-13): Silksong Needle Slash + Thorn Pogo + Silk Bind fixture
     levelW = 960;
     addSolid(0, 410, 880, 130);
@@ -767,6 +804,105 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0): SimS
     player.hp = 3;
     player.silk = 4;
     goal = { x: toFP(820), y: toFP(326), w: toFP(40), h: toFP(84) };
+  } else if (scenario === 10) {
+    // LV06 — SILKSTORM TRIAL: a dedicated high-Style arena for S → SS → SSS combo chains.
+    // Durable husks, armored shell shells, respawning husks and a parryable Spore Warden.
+    levelW = 3020;
+    const gauntY = 410;
+    const shellY = 392;
+    const arenaY = 424;
+
+    addSolid(0, 60, 28, 480);
+
+    // Sector 1: Huey Gauntlet — three durable husk patrols above an overhanging perch
+    addSolid(0, gauntY, 985, 540 - gauntY);
+    addCheckpoint(2, 122, gauntY);
+    addDrone(150, gauntY, 132, 218, 330, { respawnMax: 2 });
+    addDrone(330, gauntY, 306, 424, 355, { respawnMax: 2 });
+    addDrone(560, gauntY, 505, 640, 380, { respawnMax: 2 });
+    addOneway(388, 330, 150);
+    addShard(437, 302, 140);
+    addShard(520, 336, 140);
+    addShard(660, 378, 140);
+
+    // Forgiving pit-free deck continuation
+    addSolid(985, 410, 180, 130);
+    addShard(1042, 372, 160);
+
+    // Sector 2: Shell Pair — heavy 13–16 HP armored shells on wide pit-free deck + perches
+    addSolid(1150, shellY, 590, 540 - shellY);
+    addCheckpoint(3, 1218, shellY);
+    addDrone(1330, shellY, 1266, 1410, 345, { shell: true, respawnMax: 1 });
+    addDrone(1560, shellY, 1485, 1660, 370, { shell: true, respawnMax: 1 });
+    addOneway(1248, 314, 132);
+    addOneway(1468, 314, 132);
+    addShard(1306, 282, 170);
+    addShard(1524, 282, 170, true);
+    addSpike(1018, gauntY, 36, 16);
+    addShard(1108, 358, 160);
+
+    // Elevated recovery bridge into the warden arena
+    addOneway(1530, 292, 132);
+    addOneway(1720, 292, 132);
+    addShard(1590, 254, 170, true);
+
+    // Sector 3: Warden Arena — parryable Spore Warden with patternless-ish volley-only playbook
+    addSolid(1730, arenaY, 1170, 540 - arenaY);
+    addCheckpoint(4, 1784, arenaY);
+
+    // Flanking spring pads for mid-air juggles and shock-wave escapes
+    addSpring(1850, arenaY);
+    addSpring(2530, arenaY);
+    addOneway(1930, 322, 118);
+    addOneway(2450, 322, 118);
+    addShard(2310, 286, 200, true);
+
+    // Arena-entry husk patrol (respawns once after death)
+    addDrone(1970, arenaY, 1900, 2080, 360, { respawnMax: 1 });
+    addDrone(2230, arenaY, 2140, 2320, 390, { respawnMax: 1 });
+
+    // Sealed goal gate behind the warden — unlocks on Warden KO
+    goal = { x: toFP(2818), y: toFP(arenaY - 84), w: toFP(46), h: toFP(84) };
+    addSolid(2920, 60, 28, 480);
+
+    // Warden Monster: Spore Warden — volley-only parryable attacks, 20 HP
+    const bw = 74;
+    const bh = 80;
+    boss = {
+      id: nextId++,
+      name: 'SPORE WARDEN',
+      x: toFP(2380),
+      y: toFP(arenaY - bh),
+      w: toFP(bw),
+      h: toFP(bh),
+      vx: 0,
+      vy: 0,
+      facing: -1,
+      hp: 20,
+      maxHp: 20,
+      phase: 1,
+      alive: true,
+      engaged: false,
+      action: 'idle',
+      actionTimer: 54,
+      attackIndex: rand(0, 1),
+      invulnTicks: 0,
+      hitFlashTicks: 0,
+      grounded: true,
+      arenaMinX: toFP(1880),
+      arenaMaxX: toFP(2720),
+      floorY: toFP(arenaY),
+      targetX: toFP(2280),
+      gearAngle: 0,
+      crateRespawnTimer: 0,
+      nearMissCd: 0,
+      nextProjId: 9000,
+      shotsRemaining: 0,
+      warden: true,
+      engageX: toFP(1808),
+    };
+
+    player = makePlayer(72, 380);
   }
 
   return {
@@ -800,6 +936,19 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0): SimS
     clutchScore: 0,
     nextClutchId: 1,
     finishBonus: 0,
+    styleGauge: 0,
+    styleRank: 0,
+    styleComboHits: 0,
+    styleGraceTicks: 0,
+    stylePulseTicks: 0,
+    comboActiveTicks: 0,
+    lastHitTick: -1,
+    styleLastWeapon: 0,
+    styleLastAttack: -1,
+    styleSameCount: 0,
+    styleHistory: [-1, -1, -1],
+    peakStyleRank: 0,
+    peakStyleComboHits: 0,
     player,
     platforms,
     crates,

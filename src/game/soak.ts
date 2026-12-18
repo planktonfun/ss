@@ -20,6 +20,8 @@ export interface LevelSoakReport {
   victories: number;
   totalClutches: number;
   peakScore: number;
+  peakStyleRank: number;
+  peakComboHits: number;
   finalHash: string;
   bestTape: ReplayTape;
 }
@@ -79,7 +81,7 @@ export function runEnduranceSoak(ticksPerCourse = 3600, seedBaseOverride?: numbe
   let courseIndex = 0;
   for (const course of COURSES) {
     const levelStart = performance.now();
-    const maxRunTicks = course.id === 8 ? 3200 : 2200;
+    const maxRunTicks = course.id === 8 || course.id === 10 ? 3200 : 2200;
     const maxAttempts = Math.max(24, Math.ceil(ticksPerCourse / 250) + 12);
     let remaining = ticksPerCourse;
     let seed = seedBase + courseIndex * 10007;
@@ -90,6 +92,8 @@ export function runEnduranceSoak(ticksPerCourse = 3600, seedBaseOverride?: numbe
     let levelRuns = 0;
     let levelWins = 0;
     let levelClutches = 0;
+    let levelPeakRank = 0;
+    let levelPeakCombo = 0;
     let levelOk = true;
     let levelBest: ReplayTape | null = null;
 
@@ -113,6 +117,8 @@ export function runEnduranceSoak(ticksPerCourse = 3600, seedBaseOverride?: numbe
       if (state.clutches.length !== tape.clutchMoments.length) levelOk = false;
       if (tape.victory) levelWins += 1;
       levelClutches += tape.clutchMoments.length;
+      if (state.peakStyleRank > levelPeakRank) levelPeakRank = state.peakStyleRank;
+      if (state.peakStyleComboHits > levelPeakCombo) levelPeakCombo = state.peakStyleComboHits;
       if (isBetterSoakTape(tape, levelBest)) {
         levelBest = tape;
       }
@@ -154,6 +160,8 @@ export function runEnduranceSoak(ticksPerCourse = 3600, seedBaseOverride?: numbe
       victories: levelWins,
       totalClutches: levelClutches,
       peakScore: levelPeak,
+      peakStyleRank: levelPeakRank,
+      peakComboHits: levelPeakCombo,
       finalHash: formatHexHash(levelBest!.finalHash),
       bestTape: levelBest!,
     });

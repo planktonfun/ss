@@ -23,6 +23,9 @@ import {
   INPUT_RIGHT,
   INPUT_SLASH,
   INPUT_UP,
+  INPUT_WEAPON_HAMMER,
+  INPUT_WEAPON_NEEDLE,
+  INPUT_WEAPON_WHIP,
 } from '../game/types';
 
 export const PLAYBACK_SPEEDS = [0.25, 0.5, 1, 2, 4] as const;
@@ -62,6 +65,14 @@ function InputLamps({ mask }: { mask: number }) {
   const dash = (mask & INPUT_DASH) !== 0;
   const slash = (mask & INPUT_SLASH) !== 0;
   const bind = (mask & INPUT_BIND) !== 0;
+  const weapon =
+    (mask & INPUT_WEAPON_HAMMER) !== 0
+      ? 2
+      : (mask & INPUT_WEAPON_WHIP) !== 0
+        ? 1
+        : (mask & INPUT_WEAPON_NEEDLE) !== 0
+          ? 0
+          : -1;
 
   const pill = (on: boolean, activeCls: string) =>
     `flex h-6 items-center justify-center rounded-[2px] border px-1.5 font-mono-tech text-[9px] font-bold transition-colors ${
@@ -71,7 +82,7 @@ function InputLamps({ mask }: { mask: number }) {
   return (
     <div
       className="hidden items-center gap-0.5 rounded border border-white/10 bg-[#0D1711] px-1.5 py-0.5 lg:flex"
-      title="Decoded 8-bit deterministic tick input mask"
+      title="Decoded 12-bit deterministic tick input mask"
     >
       <span className={pill(left, 'border-[#F4F2EA] bg-[#F4F2EA] text-[#0B140F]')}>◄</span>
       <span className={pill(up, 'border-[#F4F2EA] bg-[#F4F2EA] text-[#0B140F]')}>▲</span>
@@ -81,6 +92,9 @@ function InputLamps({ mask }: { mask: number }) {
       <span className={pill(dash, 'border-[#D93848] bg-[#D93848] text-white')}>DSH</span>
       <span className={pill(slash, 'border-[#F4F2EA] bg-[#F4F2EA] text-[#0B140F]')}>SLH</span>
       <span className={pill(bind, 'border-teal-300 bg-teal-400 text-[#07140C]')}>BND</span>
+      <span className={`ml-0.5 ${pill(weapon === 0, 'border-emerald-300 bg-emerald-400 text-[#07140C]')}`}>NDL</span>
+      <span className={pill(weapon === 1, 'border-violet-300 bg-violet-400 text-[#160B2E]')}>WHP</span>
+      <span className={pill(weapon === 2, 'border-amber-300 bg-amber-400 text-[#2A1604]')}>HMR</span>
     </div>
   );
 }
@@ -221,7 +235,7 @@ export const ReplayDock: React.FC<ReplayDockProps> = ({
         </span>
       </div>
 
-      {/* Transport controls, speed chips, 6-bit input lamps, CRC verify & live Take Over */}
+      {/* Transport controls, speed chips, 12-bit input lamps, CRC verify & live Take Over */}
       <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex items-center gap-1">
           <button
@@ -299,7 +313,7 @@ export const ReplayDock: React.FC<ReplayDockProps> = ({
           <button
             type="button"
             onClick={onCopyToken}
-            title="Copy compressed TL3 replay token"
+            title="Copy compressed TL5 replay token"
             className="flex h-7 items-center gap-1 rounded border border-white/12 bg-[#0D1711] px-2 font-mono-tech text-[10px] font-semibold text-white/80 transition hover:border-white/30 hover:text-white active:scale-95"
           >
             {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}

@@ -114,7 +114,10 @@ export function createFxState(seed = 4821, initialPlayerX = 84, initialPlayerY =
 export function snapCameraToState(fx: FxState, state: SimState): void {
   const px = fromFP(state.player.x + (state.player.w >> 1));
   const maxCam = Math.max(0, state.levelW - INNER_W);
-  const target = state.boss && state.boss.engaged ? 1852 : px - INNER_W * 0.36;
+  const target =
+    state.boss && state.boss.engaged
+      ? fromFP(state.boss.engageX) - 6
+      : px - INNER_W * 0.36;
   fx.camX = Math.max(0, Math.min(maxCam, target));
   const py = fromFP(state.player.y) + 10;
   for (let i = 0; i < fx.scarf.length; i++) {
@@ -360,22 +363,147 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
         );
         break;
 
-      case 'slash':
+      case 'slash': {
+        if (ev.weapon === 0) {
+          // Needle: tight high-speed cyan/white piercing thrust sparks
+          const tipX = ev.x + (ev.dir === 0 ? ev.facing * 34 : 0);
+          const tipY = ev.y + (ev.dir === 1 ? -28 : ev.dir === 2 ? 22 : -2);
+          burst(
+            fx,
+            tipX,
+            tipY,
+            6 + ev.comboStep,
+            ['#FFFFFF', '#67E8F9', '#38BDF8', '#E0F2FE'],
+            95,
+            240,
+            1.8,
+            3.6,
+            0,
+            ev.dir === 0 ? ev.facing * 170 : 0,
+            ev.dir === 1 ? -160 : ev.dir === 2 ? 150 : 0,
+            'rect'
+          );
+        } else if (ev.weapon === 1) {
+          // Thread-Whip: wide sweeping crimson & gold silk filament ribbon motes
+          fx.rings.push({
+            x: ev.x + (ev.dir === 0 ? ev.facing * 14 : 0),
+            y: ev.y + (ev.dir === 1 ? -14 : ev.dir === 2 ? 14 : 0),
+            radius: 14,
+            maxRadius: 56,
+            life: 0.24,
+            maxLife: 0.24,
+            color: ev.comboStep % 2 === 0 ? '#E11D48' : '#FBBF24',
+            width: 2.2,
+          });
+          burst(
+            fx,
+            ev.x + (ev.dir === 0 ? ev.facing * 26 : 0),
+            ev.y + (ev.dir === 1 ? -22 : ev.dir === 2 ? 20 : 0),
+            10,
+            ['#E11D48', '#FBBF24', '#FDE68A', '#FFFBEB'],
+            55,
+            175,
+            2.2,
+            4.5,
+            25,
+            -ev.facing * 45,
+            -20,
+            'tri'
+          );
+        } else {
+          // Bone-Hammer: heavy windup tension motes rising around the Weaver
+          fx.squashX = 0.84;
+          fx.squashY = 1.22;
+          burst(
+            fx,
+            ev.x - ev.facing * 8,
+            ev.y + 8,
+            7,
+            ['#F59E0B', '#D6D3D1', '#84CC16'],
+            30,
+            95,
+            2.4,
+            4.6,
+            -90,
+            0,
+            -55,
+            'rect'
+          );
+        }
+        break;
+      }
+
+      case 'hammer_impact':
+        fx.squashX = 1.32;
+        fx.squashY = 0.72;
+        fx.shakeMag = Math.max(fx.shakeMag, 8.4);
+        fx.goldFlash = Math.max(fx.goldFlash, 0.22);
+        fx.rings.push({
+          x: ev.x,
+          y: ev.y,
+          radius: 10,
+          maxRadius: 72,
+          life: 0.32,
+          maxLife: 0.32,
+          color: '#F59E0B',
+          width: 3.8,
+        });
+        fx.rings.push({
+          x: ev.x,
+          y: ev.y,
+          radius: 6,
+          maxRadius: 46,
+          life: 0.24,
+          maxLife: 0.24,
+          color: '#84CC16',
+          width: 2.2,
+        });
         burst(
           fx,
-          ev.x + (ev.dir === 0 ? ev.facing * 20 : 0),
-          ev.y + (ev.dir === 1 ? -18 : ev.dir === 2 ? 18 : 0),
-          5,
-          ['#FFFFFF', '#D93848', '#A7F3D0'],
-          45,
-          150,
-          2.2,
-          4.2,
-          40,
-          ev.facing * 65,
-          ev.dir === 2 ? 85 : -30,
-          'tri'
+          ev.x,
+          ev.y,
+          18,
+          ['#E7E5E4', '#78716C', '#84CC16', '#F59E0B', '#FEF08A'],
+          85,
+          290,
+          3.2,
+          7.2,
+          520,
+          ev.facing * 50,
+          -145,
+          'rect'
         );
+        break;
+
+      case 'enemy_hit':
+        if (ev.weapon === 0) {
+          burst(fx, ev.x, ev.y, 7, ['#FFFFFF', '#67E8F9', '#38BDF8'], 80, 220, 2, 4.2, 60, 0, -30, 'tri');
+        } else if (ev.weapon === 1) {
+          fx.rings.push({
+            x: ev.x,
+            y: ev.y,
+            radius: 26,
+            maxRadius: 8,
+            life: 0.18,
+            maxLife: 0.18,
+            color: '#FBBF24',
+            width: 2,
+          });
+          burst(fx, ev.x, ev.y, 9, ['#E11D48', '#FBBF24', '#FFFBEB'], 65, 190, 2.4, 4.8, 90, 0, -40, 'tri');
+        } else {
+          fx.shakeMag = Math.max(fx.shakeMag, 6.8);
+          fx.rings.push({
+            x: ev.x,
+            y: ev.y,
+            radius: 8,
+            maxRadius: 54,
+            life: 0.26,
+            maxLife: 0.26,
+            color: '#F59E0B',
+            width: 3,
+          });
+          burst(fx, ev.x, ev.y, 14, ['#F59E0B', '#E7E5E4', '#84CC16', '#FEF08A'], 95, 280, 3, 6.5, 420, 0, -130, 'rect');
+        }
         break;
 
       case 'pogo':
@@ -889,7 +1017,7 @@ export function stepFx(
     state.levelW <= INNER_W + 60
       ? 0
       : lockBossVault
-        ? Math.min(maxCam, 1852)
+        ? Math.min(maxCam, fromFP(state.boss!.engageX) - 6)
         : Math.max(0, Math.min(maxCam, px - INNER_W * (focusX !== undefined ? 0.5 : 0.4)));
   const camRate = 1 - Math.exp(-8.5 * dt);
   fx.camX += (desiredCam - fx.camX) * camRate;
