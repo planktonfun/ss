@@ -163,12 +163,20 @@ function checkAirborneHazardTrajectory(
   return 'safe';
 }
 
-/**
- * Pure deterministic Boss Arena tactical combat AI for LV05 — IRONCLAD COLOSSUS MK-V.
- */
+function exitArena(state: SimState): number {
+  const p = state.player;
+  const dir = p.x + (p.w >> 1) > state.goal.x + (state.goal.w >> 1) ? INPUT_LEFT : INPUT_RIGHT;
+  if (p.grounded && !p.prevJumpHeld) {
+    if (state.crates.some(c => c.active && absInt(c.x - p.x) < toFP(44))) return dir | INPUT_JUMP;
+    if (p.y + p.h < state.bosses[0].floorY - toFP(30)) return dir | INPUT_DOWN | INPUT_JUMP;
+  }
+  return dir;
+}
+
+// Focus the ground threat while parrying shots from either boss.
 function computeBossFightInput(state: SimState): number {
   const p = state.player;
-  const b = state.boss!;
+  const b = state.bosses.find(boss => boss.alive)!;
   const pCx = p.x + (p.w >> 1);
   const bCx = b.x + (b.w >> 1);
   const footY = p.y + p.h;
@@ -306,7 +314,7 @@ function computeBossFightInput(state: SimState): number {
   if (p.grounded && footY > b.floorY - toFP(24) && canFreshDash) {
     for (let i = 0; i < state.crates.length; i++) {
       const c = state.crates[i];
-      if (!c.active || c.x < toFP(1860) || absInt(c.y + c.h - b.floorY) > toFP(16)) continue;
+      if (!c.active || c.x < b.engageX || absInt(c.y + c.h - b.floorY) > toFP(16)) continue;
       const cCx = c.x + (c.w >> 1);
       // Crate between player and boss on floor
       if (dx > 0 && cCx > pCx && cCx < bCx && bCx - cCx < toFP(380)) {
@@ -418,7 +426,7 @@ function computeComboTrialInput(state: SimState): number {
     p.hp <= 3;
 
   // Warden engaged: clear/juggle arena husks without taking body contact, then chain into Warden!
-  if (state.boss && state.boss.alive && state.boss.engaged) {
+  if (state.bosses.some(b => b.alive && b.engaged)) {
     for (let i = 0; i < state.drones.length; i++) {
       const d = state.drones[i];
       if (!d.alive || d.x < toFP(1820)) continue;
@@ -444,14 +452,7 @@ function computeComboTrialInput(state: SimState): number {
   }
 
   // Warden defeated: steer into unlocked Goal Gate
-  if (state.boss && !state.boss.alive) {
-    const goalCx = state.goal.x + (state.goal.w >> 1);
-    const dir = px + (p.w >> 1) > goalCx ? INPUT_LEFT : INPUT_RIGHT;
-    if (p.grounded && footY < state.boss.floorY - toFP(30) && canFreshJump) {
-      return dir | INPUT_DOWN | INPUT_JUMP;
-    }
-    return dir;
-  }
+  if (state.bosses.length && state.bosses.every(b => !b.alive)) return exitArena(state);
 
   // Safe Bind heal if low HP and clear of immediate contact
   if (
@@ -581,7 +582,7 @@ function computeComboTrialInput(state: SimState): number {
 
 function canSwingAcrossGap(state: SimState): boolean {
   const p = state.player;
-  const bridge = state.scenario === 11 && state.boss !== null && !state.boss.warden && !state.boss.engaged;
+  const bridge = state.scenario === 11 && !state.bosses[0].engaged;
   return (state.sector === 1 || state.scenario === 12 || bridge) && state.styleComboHits > 0 && !p.chargedTicks &&
     !p.dashTicks && p.facing > 0 && !!targetSilk(state);
 }
@@ -601,8 +602,15 @@ function silkComboInput(state: SimState): number | null {
   if (p.skill === Skill.Swing) {
     return p.slashBufferTicks > 0 ? INPUT_RIGHT | INPUT_USE : SKILL_INPUTS[Skill.Stab];
   }
+  // Swing past a broken bridge before colliding with the next ledge.
+  if (state.scenario !== 10 && !p.grounded && p.vy > 460 && p.facing > 0 &&
+      p.y > toFP(262) && p.y < toFP(450) && p.vx > 250 && !p.dashTicks && !p.bindTicks &&
+      !p.slashCooldown && !state.bosses.some(b => b.engaged) &&
+      !hasGroundAhead(state, p.x + (p.w >> 1), p.y + p.h, 165) && targetSilk(state)) {
+    return INPUT_RIGHT | INPUT_USE | SKILL_INPUTS[Skill.Swing];
+  }
   if (p.dashTicks || p.bindTicks || p.chargedTicks || !state.styleComboHits ||
-      p.facing < 0 || state.boss?.engaged || state.goal.x - p.x < toFP(320)) return null;
+      p.facing < 0 || state.bosses.some(b => b.engaged) || state.goal.x - p.x < toFP(320)) return null;
   for (const d of state.drones) {
     if (!d.alive) continue;
     const dx = d.x - p.x;
@@ -616,7 +624,7 @@ function silkComboInput(state: SimState): number | null {
 
 export function computeBotInput(state: SimState): number {
   // Brake over the gate even when a high swing has cleared its arch.
-  if (state.scenario === 12 && state.player.x > state.goal.x - toFP(74)) {
+  if (state.simVersion >= 7 && !state.bosses.length && state.player.x > state.goal.x - toFP(74)) {
     const delta = state.goal.x + (state.goal.w >> 1) - state.player.x - (state.player.w >> 1);
     return absInt(delta) < toFP(10) ? 0 : delta > 0 ? INPUT_RIGHT : INPUT_LEFT;
   }
@@ -628,7 +636,7 @@ export function computeRouteInput(state: SimState): number {
     return computeComboTrialInput(state);
   }
   // Engage tactical Boss AI once inside the Boss Vault
-  if (state.boss && state.boss.alive && state.boss.engaged) {
+  if (state.bosses.some(b => b.alive && b.engaged)) {
     return computeBossFightInput(state);
   }
 
@@ -672,14 +680,7 @@ export function computeRouteInput(state: SimState): number {
   }
 
   // If boss was just defeated, steer directly into the unlocked Goal Gate (even if overshot right!)
-  if (state.boss && !state.boss.alive && px >= toFP(1840)) {
-    const goalCx = state.goal.x + (state.goal.w >> 1);
-    const dir = px + (p.w >> 1) > goalCx ? INPUT_LEFT : INPUT_RIGHT;
-    if (p.grounded && footY < state.boss.floorY - toFP(30) && canFreshJump) {
-      return dir | INPUT_DOWN | INPUT_JUMP;
-    }
-    return dir;
-  }
+  if (state.bosses.length && state.bosses.every(b => !b.alive)) return exitArena(state);
 
   let mask = INPUT_RIGHT;
 
@@ -765,7 +766,7 @@ export function computeRouteInput(state: SimState): number {
   }
 
   // 4. Navigate Sector 3 vertical wall-jump chimney (around x = 2500..2720)
-  if (state.scenario !== 8 && state.scenario !== 12 && px > toFP(2500) && px < toFP(2720) && py > toFP(200)) {
+  if (state.simVersion === 6 && state.scenario !== 8 && state.scenario !== 12 && px > toFP(2500) && px < toFP(2720) && py > toFP(200)) {
     if (p.onWall === 1 && canFreshJump) {
       return INPUT_LEFT | INPUT_JUMP;
     }
@@ -861,17 +862,19 @@ export function computeRouteInput(state: SimState): number {
 
       // Carry an opening combo over a gap when the last target fell
       // before the bot could follow it into the air.
-      if (canSwingAcrossGap(state)) {
+      const crumbling = state.platforms.some(pl => pl.kind === 'crumble' &&
+        pl.x >= frontX && pl.x - frontX < toFP(135));
+      if (canSwingAcrossGap(state) || (crumbling && !!targetSilk(state))) {
         return INPUT_RIGHT | INPUT_USE | SKILL_INPUTS[Skill.Swing];
       }
 
       // Stylish intentional coyote saves on selected clear gaps (never on narrow spiked lips)
-      const useCoyoteStyle =
+      const useCoyoteStyle = state.simVersion === 6 && (
         (state.scenario === 0 &&
           ((px > toFP(400) && px < toFP(445)) ||
             (px > toFP(2140) && px < toFP(2190)) ||
             (px > toFP(3210) && px < toFP(3265)))) ||
-        (state.scenario === 8 && px > toFP(370) && px < toFP(412));
+        (state.scenario === 8 && px > toFP(370) && px < toFP(412)));
       if (!useCoyoteStyle && canFreshJump) {
         mask |= INPUT_JUMP;
       }

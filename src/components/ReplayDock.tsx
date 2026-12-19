@@ -327,7 +327,7 @@ export const ReplayDock: React.FC<ReplayDockProps> = ({
           <button
             type="button"
             onClick={onCopyToken}
-            title="Copy compressed TL6 replay token"
+            title="Copy compressed TL7 replay token"
             className="flex h-7 items-center gap-1 rounded border border-white/12 bg-[#0D1711] px-2 font-mono-tech text-[10px] font-semibold text-white/80 transition hover:border-white/30 hover:text-white active:scale-95"
           >
             {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}

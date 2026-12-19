@@ -204,6 +204,11 @@ class SoundEngine {
           this.tone(150, 62, 0.12, 'triangle', 0.06 * v);
           break;
 
+        case 'bloom':
+          for (const [n, f] of [523.25, 659.25, 783.99, 1046.5].entries()) {
+            this.tone(f, f, 0.22, 'sine', 0.06 * v, n * 0.075);
+          }
+          break;
         case 'shard': {
           const idx = Math.min(SCALE_HZ.length - 1, Math.max(0, ev.multiplier - 1));
           const f = SCALE_HZ[idx];

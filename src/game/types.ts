@@ -1,6 +1,6 @@
 import { toFP } from './fixed';
 
-export const SIM_VERSION = 6;
+export const SIM_VERSION = 7;
 export const TICK_RATE = 60;
 export const FIXED_DT_MS = 1000 / TICK_RATE;
 
@@ -233,7 +233,10 @@ export interface Drone {
   nearMissCd: number;
 }
 
+export type Scenery = 'grove' | 'forge' | 'frost' | 'docks' | 'eclipse' | 'orchid';
+
 export interface Shard {
+  bloom?: boolean;
   id: number;
   x: number;
   y: number;
@@ -304,6 +307,7 @@ export interface BossState {
 }
 
 export interface BossProjectile {
+  ownerId: number;
   id: number;
   kind: 'shockwave' | 'bolt';
   x: number;
@@ -416,6 +420,9 @@ export interface PlayerState {
 }
 
 export interface SimState {
+  simVersion: number;
+  scenery: Scenery;
+  roomName: string;
   tick: number;
   seed: number;
   rngState: number;
@@ -467,7 +474,7 @@ export interface SimState {
   drones: Drone[];
   shards: Shard[];
   checkpoints: Checkpoint[];
-  boss: BossState | null;
+  bosses: BossState[];
   bossProjectiles: BossProjectile[];
   goal: GoalGate;
   clutches: ClutchMoment[];
@@ -492,13 +499,14 @@ export type SimEvent =
   | { type: 'crate_hit'; x: number; y: number; speed: number }
   | { type: 'crumble_start'; x: number; y: number; w: number }
   | { type: 'crumble_break'; x: number; y: number; w: number; h: number }
+  | { type: 'bloom'; healed: boolean }
   | { type: 'shard'; x: number; y: number; points: number; isCrystal: boolean; multiplier: number }
   | { type: 'drone_kill'; x: number; y: number; method: HitMethod; points: number }
   | { type: 'boss_hit'; x: number; y: number; dmg: number; hpLeft: number; method: HitMethod; skill: SkillId; comboStep: number; attackKind: AttackKind; points: number }
   | { type: 'boss_slam'; x: number; y: number; phase: 1 | 2 | 3 }
   | { type: 'boss_charge'; x: number; y: number; dir: number }
   | { type: 'boss_fire'; x: number; y: number; dir: number }
-  | { type: 'boss_phase'; x: number; y: number; phase: 2 | 3 }
+  | { type: 'boss_phase'; name: string; x: number; y: number; phase: 2 | 3 }
   | { type: 'boss_defeat'; name: string; x: number; y: number; points: number }
   | { type: 'checkpoint'; room?: boolean; x: number; y: number; sector: number }
   | { type: 'clutch'; moment: ClutchMoment }

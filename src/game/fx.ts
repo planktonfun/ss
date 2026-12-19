@@ -116,8 +116,8 @@ export function snapCameraToState(fx: FxState, state: SimState): void {
   const px = fromFP(state.player.x + (state.player.w >> 1));
   const maxCam = Math.max(0, state.levelW - INNER_W);
   const target =
-    state.boss && state.boss.engaged
-      ? fromFP(state.boss.engageX) - 6
+    state.bosses[0]?.engaged
+      ? fromFP(state.bosses[0].engageX) - 6
       : px - INNER_W * 0.36;
   fx.camX = Math.max(0, Math.min(maxCam, target));
   const py = fromFP(state.player.y) + 10;
@@ -590,6 +590,14 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
         }
         break;
 
+      case 'bloom':
+        fx.goldFlash = 0.28;
+        fx.bannerLife = 1.45;
+        fx.bannerText = 'THREE BLOOMS';
+        fx.bannerSub = ev.healed ? '+1 MASK  ·  +1,000' : 'MASKS FULL  ·  +1,000';
+        fx.bannerColor = '#FFD466';
+        break;
+
       case 'shard':
         fx.rings.push({
           x: ev.x,
@@ -766,8 +774,8 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
       case 'boss_phase':
         fx.shakeMag = Math.max(fx.shakeMag, 12);
         fx.hitFlash = Math.max(fx.hitFlash, 0.28);
-        fx.bannerText = ev.phase === 3 ? 'COLOSSUS OVERDRIVE' : 'PHASE 02 ENGAGED';
-        fx.bannerSub = ev.phase === 3 ? 'CORE EXPOSED · MAX SPEED' : 'PLASMA VOLLEY ONLINE';
+        fx.bannerText = `${ev.name} · PHASE ${ev.phase}`;
+        fx.bannerSub = ev.phase === 3 ? 'OVERDRIVE' : 'SPORE VOLLEY';
         fx.bannerColor = '#9333EA';
         fx.bannerLife = 1.45;
         fx.rings.push({
@@ -786,7 +794,9 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
         fx.shakeMag = Math.max(fx.shakeMag, 18);
         fx.goldFlash = 0.52;
         fx.bannerText = `${ev.name} DEFEATED`;
-        fx.bannerSub = curr.boss?.alive ? '1 / 2  ·  MOSS TITAN AHEAD →' : 'VAULT GOAL UNLOCKED →';
+        fx.bannerSub = curr.bosses.some(b => b.alive)
+          ? `${curr.bosses.find(b => b.alive)!.name} REMAINS`
+          : 'GATE UNLOCKED →';
         fx.bannerColor = '#0D9488';
         fx.bannerLife = 1.85;
         fx.rings.push({
@@ -841,7 +851,10 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
         if (ev.room) clearFx(fx, curr);
         fx.tealFlash = Math.max(fx.tealFlash, 0.22);
         fx.bannerText = ev.room ? `ROOM ${ev.sector}` : `SECTOR 0${ev.sector}`;
-        fx.bannerSub = ev.room ? '+500  ·  INFINITE LOOM' : 'CHECKPOINT LOCKED';
+        fx.bannerSub = ev.room
+          ? curr.simVersion >= 7 && ev.sector % 5 === 1 ? '+500  ·  MASK RECOVERY  ·  SILK FULL'
+            : curr.bosses.length ? '+500  ·  BOSS GATE' : '+500  ·  INFINITE LOOM'
+          : 'CHECKPOINT LOCKED';
         fx.bannerColor = '#0D9488';
         fx.bannerLife = 1.45;
         fx.rings.push({
@@ -965,14 +978,12 @@ export function stepFx(
   const maxCam = Math.max(0, state.levelW - INNER_W);
   const lockBossVault =
     focusX === undefined &&
-    state.boss !== null &&
-    state.boss.engaged &&
-    state.levelW >= 2800;
+    state.bosses[0]?.engaged;
   const desiredCam =
     state.levelW <= INNER_W + 60
       ? 0
       : lockBossVault
-        ? Math.min(maxCam, fromFP(state.boss!.engageX) - 6)
+        ? Math.min(maxCam, fromFP(state.bosses[0].engageX) - 6)
         : Math.max(0, Math.min(maxCam, px - INNER_W * (focusX !== undefined ? 0.5 : 0.4)));
   const camRate = 1 - Math.exp(-8.5 * dt);
   fx.camX += (desiredCam - fx.camX) * camRate;

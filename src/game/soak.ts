@@ -60,7 +60,7 @@ function isBetterSoakTape(candidate: ReplayTape, current: ReplayTape | null): bo
 /**
  * Runs full start-to-finish deterministic soak runs across every course.
  * Individual runs are never truncated by the remaining tick budget, and every level
- * with a finish requires a verified victory. Endless runs must cross at least two gates.
+ * with a finish requires a verified victory. Endless runs must defeat the first guardian and reach room six.
  */
 export function runEnduranceSoak(ticksPerCourse = 3600, seedBaseOverride?: number): SoakReport {
   const t0 = performance.now();
@@ -87,7 +87,7 @@ export function runEnduranceSoak(ticksPerCourse = 3600, seedBaseOverride?: numbe
   for (const course of COURSES) {
     const levelStart = performance.now();
     const endless = course.id === 12;
-    const maxRunTicks = endless ? 2100 : course.id >= 8 ? 3200 : 2200;
+    const maxRunTicks = endless ? 3600 : course.id >= 8 ? 3200 : 2200;
     const maxAttempts = Math.max(24, Math.ceil(ticksPerCourse / 250) + 12);
     let remaining = ticksPerCourse;
     let seed = seedBase + courseIndex * 10007;
@@ -97,6 +97,7 @@ export function runEnduranceSoak(ticksPerCourse = 3600, seedBaseOverride?: numbe
     let ticksRun = 0;
     let levelRuns = 0;
     let levelWins = 0;
+    let crossedBossGate = false;
     let levelClutches = 0;
     let swings = 0;
     let silkHighlight: LevelSoakReport['silkHighlight'] = null;
@@ -105,7 +106,7 @@ export function runEnduranceSoak(ticksPerCourse = 3600, seedBaseOverride?: numbe
     let levelOk = true;
     let levelBest: ReplayTape | null = null;
 
-    while ((remaining > 0 || (!endless && levelWins === 0)) && levelRuns < maxAttempts) {
+    while ((remaining > 0 || (endless ? !crossedBossGate : levelWins === 0)) && levelRuns < maxAttempts) {
       lastSeed = seed;
       const label = `SOAK · ${course.name.toUpperCase()} · ${seed}`;
       const tape = buildBotTape(seed, maxRunTicks, label, 'qa', course.id);
@@ -127,6 +128,7 @@ export function runEnduranceSoak(ticksPerCourse = 3600, seedBaseOverride?: numbe
       if (hashState(state) !== tape.finalHash) levelOk = false;
       if (state.clutches.length !== tape.clutchMoments.length) levelOk = false;
       if (tape.victory) levelWins += 1;
+      if (endless && state.sector >= 6 && state.clutches.some(c => c.kind === 'BOSS_SLAY')) crossedBossGate = true;
       if (endless && tape.victory) levelOk = false;
       if (tape.victory || endless) {
         // Keep the best Silk moment independently of the highest scoring clear.
@@ -151,7 +153,7 @@ export function runEnduranceSoak(ticksPerCourse = 3600, seedBaseOverride?: numbe
     }
 
     const fullClearCaptured = levelBest !== null && levelBest.victory;
-    if (endless ? (levelBest?.sector ?? 0) < 3 : !fullClearCaptured) levelOk = false;
+    if (endless ? !crossedBossGate : !fullClearCaptured) levelOk = false;
     const levelPeak = levelBest ? levelBest.score : 0;
 
     if (!levelOk) passed = false;

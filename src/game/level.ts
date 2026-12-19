@@ -1,3 +1,4 @@
+import { buildRoute } from './routes';
 import { nextRng, normalizeSeed, rngRange, toFP } from './fixed';
 import {
   BossProjectile,
@@ -16,6 +17,8 @@ import {
   Platform,
   SPRING_VEL_FP,
   ScenarioId,
+  Scenery,
+  SIM_VERSION,
   Shard,
   SimState,
   SpringPad,
@@ -164,7 +167,7 @@ function createWarden(id: number, startAttack: number): BossState {
   };
 }
 
-export function createInitialState(seed: number, scenario: ScenarioId = 0, room = 1): SimState {
+export function createInitialState(seed: number, scenario: ScenarioId = 0, room = 1, simVersion = SIM_VERSION): SimState {
   const cleanSeed = Math.abs(Math.trunc(seed)) % 999999 || 4821;
   // Room generation uses only the run seed and room index, never the time spent playing.
   let rng = normalizeSeed(scenario === 12 ? cleanSeed ^ Math.imul(room, 0x9e3779b9) : cleanSeed);
@@ -437,7 +440,7 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0, room 
     });
   };
 
-  const addShard = (x: number, y: number, value = 100, isDashCrystal = false) => {
+  const addShard = (x: number, y: number, value = 100, isDashCrystal = false, bloom = false) => {
     const id = nextId++;
     shards.push({
       id,
@@ -447,6 +450,7 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0, room 
       taken: false,
       spin: (id * 113) & 1023,
       isDashCrystal,
+      bloom,
     });
   };
 
@@ -465,9 +469,69 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0, room 
   let levelW = LEVEL_W;
   let goal: GoalGate = { x: toFP(3940), y: toFP(268), w: toFP(44), h: toFP(82) };
   let boss: BossState | null = null;
+  const bosses: BossState[] = [];
   const bossProjectiles: BossProjectile[] = [];
 
-  if (scenario === 0) {
+  let roomName = '';
+  let scenery: Scenery = scenario === 11 ? 'eclipse' : scenario === 10 ? 'orchid' : 'grove';
+  const loomBoss = scenario === 12 && room % 5 === 0;
+  if (simVersion >= 7 && (scenario === 0 || (scenario >= 5 && scenario <= 8) || scenario === 12)) {
+    player = makePlayer(74, 380);
+    if (scenario === 6 || scenario === 7) player.hp = player.maxHp = 4;
+    const route = loomBoss ? null : buildRoute({
+      rand, addSolid, addOneway, addCrumble, addMoving, addCrate, addSpring, addDrone,
+      addSpike, addSaw, addLaser, addShard, addCheckpoint,
+    }, scenario, cleanSeed, room);
+    if (route) {
+      scenery = route.scenery;
+      roomName = route.name;
+    }
+    if (scenario === 8 || loomBoss) {
+      const entry = route ? route.edge + 164 : 332;
+      if (route) {
+        addCheckpoint(3, entry - 76, 424);
+      } else {
+        addSolid(0, -128, 28, 668);
+        addSolid(0, 424, entry, 116);
+        player = makePlayer(74, 394);
+        addShard(168, 390, 160, true);
+      }
+      levelW = entry + 962;
+      const warden = loomBoss && rand(0, 1) === 1;
+      const base = warden ? createWarden(nextId++, 1) : createTitan(nextId++, rand(0, 1));
+      const hp = loomBoss ? Math.min(18, 8 + 2 * Math.floor(room / 5)) : base.maxHp;
+      bosses.push({
+        ...base, x: toFP(entry + rand(510, 665)), targetX: toFP(entry + 400),
+        engageX: toFP(entry), arenaMinX: toFP(entry + 16), arenaMaxX: toFP(entry + 830),
+        hp, maxHp: hp,
+      });
+      if (loomBoss) {
+        roomName = warden ? 'Spore Warden' : 'Moss Titan';
+        scenery = warden ? 'orchid' : 'eclipse';
+      }
+      addSolid(entry - 110, 424, 1072, 116);
+      if (!loomBoss) addCheckpoint(4, entry + 44, 424);
+      addSpring(entry + 76, 424);
+      addSpring(entry + 754, 424);
+      const height = rand(303, 346);
+      addOneway(entry + 142, height, 128);
+      addOneway(entry + 602, 644 - height, 128);
+      if (rand(0, 1)) addOneway(entry + 356, 224, 151);
+      else addOneway(entry + rand(287, 435), 255, 134);
+      addShard(entry + 428, 185, 210, true);
+      addCrate(entry + 250, 424);
+      addCrate(entry + 402, 424);
+      goal = { x: toFP(entry + 866), y: toFP(340), w: toFP(46), h: toFP(84) };
+    } else if (route) {
+      const exit = route.edge + 70;
+      levelW = exit + 268;
+      addSolid(exit, route.floor, 268, 540 - route.floor);
+      goal = { x: toFP(exit + 186), y: toFP(route.floor - 84), w: toFP(46), h: toFP(84) };
+      addShard(exit + 92, route.floor - 48, 150);
+    }
+    addSolid(levelW - 28, -256, 28, 796);
+  } else if (scenario === 0) {
+    // TL6 layouts below remain available for saved runs and takeovers.
     // Seeded, verified-reachable 4-sector architectural test course
     const j1 = rand(-18, 18);
     const j2 = rand(-20, 16);
@@ -719,6 +783,71 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0, room 
     addShard(3900, 307, 200);
     goal = { x: toFP(3960), y: toFP(266), w: toFP(46), h: toFP(84) };
     addSolid(4052, 60, 28, 480);
+  } else if (scenario === 11 && simVersion >= 7) {
+    // One camera-wide fight. The Warden hovers over the ground lane, so
+    // players can reach it by using the spring, swinging, or parrying.
+    const floor = 424;
+    const entry = rand(650, 840);
+    levelW = entry + 962;
+    player = makePlayer(72, 394);
+    addSolid(0, 0, 28, 540);
+    addSolid(0, floor, 360, 116);
+    const guard = rand(0, 2);
+    if (guard === 0) addCrate(198, floor);
+    if (guard === 1) {
+      addOneway(172, 322, 110);
+      addShard(218, 284, 155, true);
+    }
+    addDrone(guard === 2 ? 163 : 270, floor, guard === 2 ? 140 : 240, 332, 340);
+    addShard(146, 390);
+    addCheckpoint(2, 325, floor);
+    const crossing = rand(0, 2);
+    if (crossing === 0) {
+      addCrumble(416, 374, 102);
+      addShard(465, 330, 150, true);
+    } else if (crossing === 1) {
+      addSpring(307, floor);
+      addOneway(422, 302, 178);
+      addShard(510, 260, 150, true);
+    } else {
+      addMoving(414, 380, 134, 20, 'y', 35, 6, rand(0, 1023));
+      addShard(480, 292, 160, true);
+    }
+    addSolid(entry - 98, floor, 1060, 116);
+    addCheckpoint(3, entry - 54, floor);
+    addSolid(entry + 934, -256, 28, 796);
+    goal = { x: toFP(entry + 866), y: toFP(340), w: toFP(46), h: toFP(84) };
+
+    const perch = rand(0, 2);
+    const leftY = 307 + 18 * perch;
+    const rightY = 338 - 16 * perch;
+    addSpring(entry + 74, floor);
+    addSpring(entry + 776, floor);
+    addOneway(entry + 130, leftY, 124);
+    addOneway(entry + 630, rightY, 138);
+    if (perch === 0) addOneway(entry + rand(326, 420), 246, 142);
+    else if (perch === 1) addOneway(entry + 366, 210, 168);
+    else {
+      addCrumble(entry + 300, 251, 105);
+      addCrumble(entry + 490, 234, 105);
+    }
+    addShard(entry + 196, leftY - 38, 160);
+    addShard(entry + 440, 165, 210, true);
+    addShard(entry + 690, rightY - 38, 160);
+    addCrate(entry + rand(210, 282), floor);
+    addCrate(entry + rand(345, 401), floor);
+
+    const arena = { engageX: toFP(entry), arenaMinX: toFP(entry + 16), arenaMaxX: toFP(entry + 830) };
+    const titan = {
+      ...createTitan(nextId++, rand(0, 1)), ...arena, hp: 14, maxHp: 14,
+      x: toFP(entry + rand(480, 580)), targetX: toFP(entry + 400),
+    };
+    const warden = {
+      ...createWarden(nextId++, 1), ...arena, hp: 10, maxHp: 10,
+      x: toFP(entry + (rand(0, 1) ? 640 : 310)), y: toFP(179),
+      floorY: toFP(floor), grounded: false, nextProjId: 19000,
+    };
+    bosses.push(titan, warden);
   } else if (scenario === 8 || scenario === 11) {
     // LV05 — COLOSSUS: Punchy 3-sector vault approach leading into a locked
     // multi-phase deterministic boss monster arena ("IRONCLAD COLOSSUS MK-V").
@@ -930,7 +1059,11 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0, room 
     // Durable husks, armored shell shells, respawning husks and a parryable Spore Warden.
     levelW = 3020;
     const gauntY = 410;
-    const shellY = 392;
+    // Keep the opening practice dummy in place for the scripted SSS lesson.
+    // Change the route and enemy formation beyond the first juggle.
+    const formation = simVersion === 6 ? 0 : normalizeSeed(cleanSeed) % 4;
+    const wave = formation === 0 ? 0 : (normalizeSeed(cleanSeed) >>> 8) % 3;
+    const shellY = formation === 0 ? 392 : 410;
     const arenaY = 424;
 
     addSolid(0, 60, 28, 480);
@@ -941,7 +1074,22 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0, room 
     addDrone(150, gauntY, 132, 218, 330, { respawnMax: 2 });
     addDrone(330, gauntY, 306, 424, 355, { respawnMax: 2 });
     addDrone(560, gauntY, 505, 640, 380, { respawnMax: 2 });
-    addOneway(388, 330, 150);
+    if (formation === 0) addOneway(388, 330, 150);
+    if (formation === 1) {
+      addCrumble(290, 313, 185);
+      addOneway(586, 251, 168);
+      addSpring(791, gauntY);
+    }
+    if (formation === 2) {
+      addMoving(480, 315, 144, 20, 'x', 98, 6, rand(0, 1023));
+      addCrate(675, gauntY);
+      addSpike(821, gauntY, 54);
+    }
+    if (formation === 3) {
+      addOneway(382, 306, 128);
+      addCrumble(608, 296, 144);
+      addDrone(817, gauntY, 741, 926, 416);
+    }
     addShard(437, 302, 140);
     addShard(520, 336, 140);
     addShard(660, 378, 140);
@@ -955,11 +1103,27 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0, room 
     addCheckpoint(3, 1218, shellY);
     addDrone(1330, shellY, 1266, 1410, 345, { shell: true, respawnMax: 1 });
     addDrone(1560, shellY, 1485, 1660, 370, { shell: true, respawnMax: 1 });
-    addOneway(1248, 314, 132);
-    addOneway(1468, 314, 132);
+    if (formation === 0) {
+      addOneway(1248, 314, 132);
+      addOneway(1468, 314, 132);
+    } else {
+      const ledge = rand(1200, 1322);
+      addOneway(ledge, shellY - 92, 205);
+      addCrumble(ledge + 240, shellY - 153, 155);
+      addShard(ledge + 305, shellY - 194, 250, true);
+    }
     addShard(1306, 282, 170);
     addShard(1524, 282, 170, true);
-    addSpike(1018, gauntY, 36, 16);
+    if (wave === 1) {
+      addOneway(893, 317, 203);
+      addSpike(991, gauntY, 74);
+      addShard(1000, 276, 160, true);
+    } else if (wave === 2) {
+      addDrone(980, gauntY, 922, 1080, 425);
+      addCrumble(997, 297, 162);
+    } else {
+      addSpike(1018, gauntY, 36, 16);
+    }
     addShard(1108, 358, 160);
 
     // Elevated recovery bridge into the warden arena
@@ -974,13 +1138,19 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0, room 
     // Flanking spring pads for mid-air juggles and shock-wave escapes
     addSpring(1850, arenaY);
     addSpring(2530, arenaY);
-    addOneway(1930, 322, 118);
-    addOneway(2450, 322, 118);
+    if (simVersion === 6 || formation === 0) {
+      addOneway(1930, 322, 118);
+      addOneway(2450, 322, 118);
+    } else {
+      addOneway(1930, rand(296, 340), 135);
+      addOneway(rand(2250, 2440), 305, 157);
+    }
     addShard(2310, 286, 200, true);
 
     // Arena-entry husk patrol (respawns once after death)
     addDrone(1970, arenaY, 1900, 2080, 360, { respawnMax: 1 });
-    addDrone(2230, arenaY, 2140, 2320, 390, { respawnMax: 1 });
+    if (wave === 1) addCrate(2200, arenaY);
+    else addDrone(2230, arenaY, 2140, 2320, 390, { shell: wave === 2, respawnMax: wave === 2 ? 0 : 1 });
 
     // Sealed goal gate behind the warden — unlocks on Warden KO
     goal = { x: toFP(2818), y: toFP(arenaY - 84), w: toFP(46), h: toFP(84) };
@@ -990,7 +1160,11 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0, room 
     player = makePlayer(72, 380);
   }
 
+  if (boss) bosses.push(boss);
   return {
+    simVersion,
+    roomName,
+    scenery,
     tick: 0,
     seed: cleanSeed,
     rngState: rng,
@@ -1042,7 +1216,7 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0, room 
     drones,
     shards,
     checkpoints,
-    boss,
+    bosses,
     bossProjectiles,
     goal,
     clutches: [],

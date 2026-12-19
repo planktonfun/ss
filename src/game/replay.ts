@@ -123,7 +123,7 @@ export class RunRecorder {
       endTick: Math.min(finalState.tick, c.endTick),
     }));
     return {
-      version: SIM_VERSION,
+      version: finalState.simVersion,
       label,
       source,
       seed: this.seed,
@@ -150,9 +150,10 @@ export function buildTapeFromInputs(
   scenario: ScenarioId,
   inputs: number[],
   label: string,
-  source: TapeSource
+  source: TapeSource,
+  version = SIM_VERSION
 ): ReplayTape {
-  const state = createInitialState(seed, scenario);
+  const state = createInitialState(seed, scenario, 1, version);
   const recorder = new RunRecorder(seed, scenario, state);
   for (let i = 0; i < inputs.length; i++) {
     if (state.gameOver !== 0 || state.victory !== 0) break;
@@ -223,7 +224,7 @@ export function verifyTape(tape: ReplayTape): {
   finalScore: number;
 } {
   const t0 = performance.now();
-  const state = createInitialState(tape.seed, tape.scenario);
+  const state = createInitialState(tape.seed, tape.scenario, 1, tape.version);
   let divergenceTick: number | null = null;
   let expectedHash = tape.finalHash;
   let actualHash = 0;
@@ -298,7 +299,7 @@ export class ReplayPlayer {
 
   constructor(tape: ReplayTape) {
     this.tape = tape;
-    const init = createInitialState(tape.seed, tape.scenario);
+    const init = createInitialState(tape.seed, tape.scenario, 1, tape.version);
     this.keyframes.set(0, cloneState(init));
     this.prevState = cloneState(init);
     this.currState = cloneState(init);
@@ -374,7 +375,7 @@ export class ReplayPlayer {
     const baseState = this.keyframes.get(baseTick);
     this.currState = baseState
       ? cloneState(baseState)
-      : createInitialState(this.tape.seed, this.tape.scenario);
+      : createInitialState(this.tape.seed, this.tape.scenario, 1, this.tape.version);
     this.prevState = cloneState(this.currState);
     this.cursor = baseTick;
     this.status = 'matched';
@@ -462,7 +463,7 @@ export function decodeInputsRLE(encoded: string, maxFrames = 36000): number[] {
 export function encodeTapeToken(tape: ReplayTape): string {
   const payload = encodeInputsRLE(tape.inputs);
   const hashHex = formatShortHash(tape.finalHash);
-  return `TL${SIM_VERSION}.${tape.seed}.${tape.scenario}.${hashHex}.${payload}`;
+  return `TL${tape.version}.${tape.seed}.${tape.scenario}.${hashHex}.${payload}`;
 }
 
 export function decodeTapeToken(
@@ -476,7 +477,7 @@ export function decodeTapeToken(
   const trimmed = token.trim();
   const parts = trimmed.split('.');
 
-  if (parts.length !== 5 || parts[0] !== `TL${SIM_VERSION}`) {
+  if (parts.length !== 5 || (parts[0] !== 'TL6' && parts[0] !== `TL${SIM_VERSION}`)) {
     throw new Error(`Expected TL${SIM_VERSION}.<seed>.<scenario>.<crc>.<payload>`);
   }
   const seed = Number.parseInt(parts[1], 10);
@@ -486,7 +487,7 @@ export function decodeTapeToken(
   if (![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].includes(scenarioNum)) throw new Error('Invalid scenario id');
   if (!/^[0-9A-F]{8}$/.test(claimedHashHex)) throw new Error('Invalid 32-bit CRC');
   const inputs = decodeInputsRLE(parts[4], scenarioNum === 12 ? LOOM_IMPORT_TICKS : undefined);
-  const tape = buildTapeFromInputs(seed, scenarioNum as ScenarioId, inputs, label, 'import');
+  const tape = buildTapeFromInputs(seed, scenarioNum as ScenarioId, inputs, label, 'import', Number(parts[0].slice(2)));
   return {
     tape,
     hashMatched: formatShortHash(tape.finalHash) === claimedHashHex,

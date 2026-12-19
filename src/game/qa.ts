@@ -75,7 +75,7 @@ export const QA_SPECS: QaTestSpec[] = [
     code: 'DET-01',
     name: 'Bit-Exact Replay & Clutch Parity',
     category: 'determinism',
-    description: 'Re-simulates seeded bot course run + TL6 RLE token and asserts zero CRC/clutch drift.',
+    description: 'Re-simulates seeded bot course run + TL7 RLE token and asserts zero CRC/clutch drift.',
     hasReplay: true,
   },
   {
@@ -139,7 +139,7 @@ export const QA_SPECS: QaTestSpec[] = [
     code: 'LVL-09',
     name: 'Multi-Course Replay Parity',
     category: 'determinism',
-    description: 'Re-simulates every new course across two seeds and verifies CRC, clutch events, and TL6 token round-trips.',
+    description: 'Re-simulates every new course across two seeds and verifies CRC, clutch events, and TL7 token round-trips.',
     hasReplay: true,
   },
   {
@@ -227,7 +227,7 @@ export const QA_SPECS: QaTestSpec[] = [
     code: 'BOSS-20',
     name: 'Twin Vaults',
     category: 'physics',
-    description: 'Checks both arena locks and replays both boss defeats in sequence.',
+    description: 'Verifies simultaneous attacks, independent damage and the shared gate.',
     hasReplay: true,
   },
   {
@@ -237,6 +237,14 @@ export const QA_SPECS: QaTestSpec[] = [
     category: 'determinism',
     description: 'Checks randomized layouts, resources across gates and replay seeking between rooms.',
     hasReplay: true,
+  },
+  {
+    id: 'lvl-22',
+    code: 'LVL-22',
+    name: 'Seeded routes & gold blooms',
+    category: 'determinism',
+    description: 'Checks structural variation on every course and the three-bloom reward.',
+    hasReplay: false,
   },
 ];
 
@@ -285,8 +293,7 @@ export function checkIntegerInvariants(s: SimState): boolean {
       return false;
     }
   }
-  if (s.boss) {
-    const b = s.boss;
+  for (const b of s.bosses) {
     if (
       !Number.isInteger(b.x) ||
       !Number.isInteger(b.y) ||
@@ -776,7 +783,7 @@ function runLvl09(): QaTestResult {
     expectedHash: sample ? formatHexHash(sample.finalHash) : undefined,
     actualHash: sample ? formatHexHash(sample.finalHash) : undefined,
     summary: passed
-      ? `${totalChecked}/${totalChecked} seeded courses, CRC checkpoints, clutches & TL6 tokens bit-exact`
+      ? `${totalChecked}/${totalChecked} seeded courses, CRC checkpoints, clutches & TL7 tokens bit-exact`
       : 'Course replay drift detected',
     details,
     tape: sample,
@@ -904,6 +911,8 @@ export function runSingleQaTest(id: string, lastTape: ReplayTape | null): QaTest
       return runSilkSwing();
     case 'boss-20':
       return runTwinVaults();
+    case 'lvl-22':
+      return runRouteCheck();
     case 'lvl-21':
       return runInfiniteLoom();
     case 'hud-18':
@@ -1412,9 +1421,9 @@ function runBoss12(): QaTestResult {
   lockProbe.player.x = lockProbe.goal.x + toFP(4);
   lockProbe.player.y = lockProbe.goal.y + toFP(20);
   stepSimulationInPlace(lockProbe, 0, false);
-  const goalStayedLocked = lockProbe.victory === 0 && lockProbe.boss !== null && lockProbe.boss.alive;
+  const goalStayedLocked = lockProbe.victory === 0 && lockProbe.bosses.some(b => b.alive);
 
-  // 2) Execute full start-to-finish Boss level run & verify phases, defeat, goal unlock, integers & TL6 token
+  // 2) Execute full start-to-finish Boss level run & verify phases, defeat, goal unlock, integers & TL7 token
   const tape = buildBotTape(4821, 3200, 'QA · COLOSSUS CLEAR', 'qa', 8);
   const st = createInitialState(4821, 8);
   let intOk = true;
@@ -1464,7 +1473,7 @@ function runBoss12(): QaTestResult {
       `Goal seal while boss alive: ${goalStayedLocked ? 'LOCKED' : 'LEAKED'}`,
       `Phase transitions observed: P1 → ${sawPhase2 ? 'P2' : '×'} → ${sawPhase3 ? 'P3' : '×'} → ${sawDefeat ? `KO @ T=${defeatTick}` : '×'}`,
       `Full course clear: ${tape.victory ? `YES (${tape.finalTick}T · score ${tape.score.toLocaleString()})` : 'NO'}`,
-      `Q24.8 boss invariants: ${intOk ? 'PASS' : 'FAIL'} · TL6 token CRC: ${decoded.hashMatched ? 'MATCH' : 'DRIFT'}`,
+      `Q24.8 boss invariants: ${intOk ? 'PASS' : 'FAIL'} · TL7 token CRC: ${decoded.hashMatched ? 'MATCH' : 'DRIFT'}`,
     ],
     tape,
   };
@@ -1562,12 +1571,22 @@ function runTwinVaults(): QaTestResult {
   const state = createInitialState(tape.seed, 11);
   const defeats: string[] = [];
   let locked = true;
+  let overlapping = false;
+  let bothActive = false;
+  let parried = false;
   for (const input of tape.inputs) {
+    const [titan, warden] = state.bosses;
+    if (titan?.alive && warden?.alive && titan.engaged && warden.engaged) {
+      bothActive = true;
+      overlapping ||= ['charge', 'leap', 'volley'].includes(titan.action) &&
+        state.bossProjectiles.some(pr => pr.active && pr.ownerId === warden.id);
+    }
     for (const event of stepSimulationInPlace(state, input)) {
+      if (event.type === 'parry') parried = true;
       if (event.type !== 'boss_defeat') continue;
       defeats.push(event.name);
       if (defeats.length === 1) {
-        locked &&= !!state.boss?.alive && !state.boss.warden && !state.victory;
+        locked &&= state.bosses.filter(b => b.alive).length === 1 && !state.victory;
         const shortcut = cloneState(state);
         shortcut.hitstopTicks = 0;
         shortcut.player.x = shortcut.goal.x;
@@ -1576,15 +1595,21 @@ function runTwinVaults(): QaTestResult {
         locked &&= !shortcut.victory;
       }
     }
-    if (state.boss?.warden && state.player.x > state.boss.arenaMaxX + toFP(60)) locked = false;
+    locked &&= !state.victory || defeats.length === 2;
   }
-  const passed = locked && tape.victory && defeats.join('/') === 'SPORE WARDEN/MOSS TITAN' &&
+  // The Warden falls first on this route. Victory must work in either order.
+  const reverse = buildBotTape(10712, 3200, 'QA · WARDEN FIRST', 'qa', 11);
+  const reverseSlays = reverse.clutchMoments.filter(c => c.kind === 'BOSS_SLAY');
+  const eitherOrder = reverse.victory && reverseSlays.length === 2 &&
+    reverseSlays[0].label === 'WARDEN SLAIN' && defeats[0] === 'MOSS TITAN' && verifyTape(reverse).passed;
+  const passed = locked && bothActive && overlapping && parried && eitherOrder &&
+    tape.victory && new Set(defeats).size === 2 &&
     tape.clutchMoments.filter(c => c.kind === 'BOSS_SLAY').length === 2 && verifyTape(tape).passed;
   return {
     ...spec, status: passed ? 'pass' : 'fail', durationMs: performance.now() - t0,
-    ticksRun: tape.finalTick * 3,
-    summary: passed ? 'Two bosses defeated · shrine unlocked' : 'Twin Vaults progression failed',
-    details: [`Defeats: ${defeats.join(' → ')} · gates held ${locked} · clear ${tape.victory}`],
+    ticksRun: tape.finalTick * 3 + reverse.finalTick * 2,
+    summary: passed ? 'Simultaneous duel · both defeated' : 'Twin Vaults progression failed',
+    details: [`Overlapping attacks ${overlapping} · both orders ${eitherOrder} · parry ${parried} · defeats ${defeats.join(' → ')} · gates held ${locked} · clear ${tape.victory}`],
     tape,
   };
 }
@@ -1592,18 +1617,23 @@ function runTwinVaults(): QaTestResult {
 function runInfiniteLoom(): QaTestResult {
   const spec = QA_SPECS[20];
   const t0 = performance.now();
-  const tape = buildBotTape(4821, 2100, 'QA · INFINITE LOOM', 'qa', 12);
+  const tape = buildBotTape(4821, 3300, 'QA · INFINITE LOOM', 'qa', 12);
   const state = createInitialState(tape.seed, 12);
   const varied = JSON.stringify(state.platforms) !== JSON.stringify(createInitialState(7331, 12).platforms);
   let carried = true;
   const gates: number[] = [];
+  const themes = new Set<string>();
+  let bossGate = false;
   for (const input of tape.inputs) {
-    const { sector, score, player } = state;
+    const { sector, score, player, bosses } = state;
+    if (sector < 5) themes.add(state.scenery);
     stepSimulationInPlace(state, input, false);
     if (state.sector === sector) continue;
     gates.push(state.tick);
+    if (sector === 5) bossGate = bosses.length === 1 && !bosses[0].alive && state.bosses.length === 0;
     carried &&= state.sector === sector + 1 && state.score >= score + 500 &&
-      state.player.hp === player.hp && state.player.silk === player.silk &&
+      state.player.hp === (bosses.length ? Math.min(player.maxHp, player.hp + 1) : player.hp) &&
+      state.player.silk === (bosses.length ? player.maxSilk : player.silk) &&
       state.player.skill === player.skill && state.player.silkLine === null;
   }
   const decoded = decodeTapeToken(encodeTapeToken(tape));
@@ -1612,13 +1642,47 @@ function runInfiniteLoom(): QaTestResult {
   replay.seek(gates[0] ?? 0);
   const sought = replay.currState.sector === 2;
   replay.seek(tape.finalTick);
-  const passed = varied && carried && sought && gates.length >= 3 && !tape.victory &&
+  const passed = varied && carried && sought && bossGate && themes.size === 4 && gates.length >= 5 && !tape.victory &&
     decoded.hashMatched && hashState(replay.currState) === tape.finalHash;
   return {
     ...spec, status: passed ? 'pass' : 'fail', durationMs: performance.now() - t0,
     ticksRun: tape.finalTick * 3,
     summary: passed ? `${gates.length} gates crossed · replay verified` : 'Infinite Loom progression failed',
-    details: [`Distinct layouts ${varied} · resources carried ${carried} · gate ticks ${gates.join(', ')}`],
+    details: [`Themes ${themes.size}/4 · boss gate ${bossGate} · distinct layouts ${varied} · resources carried ${carried} · gate ticks ${gates.join(', ')}`],
     tape,
+  };
+}
+
+function runRouteCheck(): QaTestResult {
+  const spec = QA_SPECS[21];
+  const t0 = performance.now();
+  const details: string[] = [];
+  let passed = true;
+  for (const course of COURSES) {
+    const orders = new Set<string>();
+    for (let i = 0; i < 16; i++) {
+      const s = createInitialState(4821 + i * 137, course.id);
+      // Deliberately ignore position, timing and colour changes.
+      orders.add(s.platforms.map(p => p.kind).join('/') + ':' + s.hazards.map(h => h.kind).join('/'));
+    }
+    passed &&= orders.size >= 4;
+    details.push(`${course.name} · ${orders.size} obstacle sequences in 16 seeds`);
+  }
+  const s = createInitialState(4821, 12);
+  const blooms = s.shards.filter(sh => sh.bloom);
+  s.player.hp--;
+  const startHp = s.player.hp;
+  let rewards = 0;
+  for (const sh of blooms) {
+    s.player.x = sh.x - (s.player.w >> 1);
+    s.player.y = sh.y - (s.player.h >> 1);
+    for (const ev of stepSimulationInPlace(s, 0)) if (ev.type === 'bloom' && ev.healed) rewards++;
+  }
+  passed &&= blooms.length === 3 && rewards === 1 && s.player.hp === startHp + 1;
+  details.push(`${blooms.length} blooms · ${rewards} healing rewards`);
+  return {
+    ...spec, status: passed ? 'pass' : 'fail', durationMs: performance.now() - t0,
+    ticksRun: s.tick, summary: passed ? '8 courses · 128 layouts sampled · bloom heal verified' : 'Route or reward regression',
+    details,
   };
 }

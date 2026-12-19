@@ -1,3 +1,4 @@
+import { drawScenery, groundColors } from './scenery';
 import { getCourse, isCourseId } from './courses';
 import { formatShortHash, fromFP } from './fixed';
 import { FxState } from './fx';
@@ -5,6 +6,7 @@ import { SILK_Y, targetSilk } from './silk';
 import { STYLE_THRESHOLDS, getSkillHitbox, isStyleHudVisible } from './sim';
 import {
   Skill,
+  Scenery,
   SKILL_COLORS,
   BIND_CHANNEL_TICKS,
   BEZEL_BOTTOM,
@@ -323,15 +325,17 @@ function drawMossCap(
   y: number,
   w: number,
   idSeed: number,
-  withSprouts: boolean
+  withSprouts: boolean,
+  scenery: Scenery = 'grove'
 ): void {
+  const [shadow, base, highlight] = groundColors[scenery];
   // Draped organic mossy tufts across top edge
   ctx.save();
   const step = 18;
   const count = Math.max(2, Math.floor(w / step));
 
   // Dark moss shadow lip
-  ctx.fillStyle = '#23530D';
+  ctx.fillStyle = shadow;
   ctx.strokeStyle = '#080B09';
   ctx.lineWidth = 1.8;
   ctx.beginPath();
@@ -349,7 +353,7 @@ function drawMossCap(
   ctx.stroke();
 
   // Vibrant mid-moss cushion puffs
-  ctx.fillStyle = '#4B9619';
+  ctx.fillStyle = base;
   for (let i = 0; i < count; i++) {
     const px = x + ((i + 0.5) / count) * w;
     const rad = 7 + ((i * 5 + idSeed) % 4);
@@ -359,7 +363,7 @@ function drawMossCap(
   }
 
   // Sunlit bright chartreuse moss highlights
-  ctx.fillStyle = '#7BD42A';
+  ctx.fillStyle = highlight;
   for (let i = 0; i < count; i++) {
     if ((i + idSeed) % 2 !== 0) continue;
     const px = x + ((i + 0.5) / count) * w;
@@ -380,7 +384,7 @@ function drawMossCap(
       ctx.quadraticCurveTo(sx + 2, y - 15, sx + 7, y - 24);
       ctx.stroke();
 
-      ctx.strokeStyle = '#4C8B2B';
+      ctx.strokeStyle = base;
       ctx.lineWidth = 1.4;
       ctx.stroke();
 
@@ -391,7 +395,7 @@ function drawMossCap(
         ctx.save();
         ctx.translate(sx + 4, y - 16);
         ctx.rotate(ang);
-        ctx.fillStyle = '#4B8E23';
+        ctx.fillStyle = base;
         ctx.strokeStyle = '#080B09';
         ctx.lineWidth = 1.4;
         ctx.beginPath();
@@ -411,7 +415,8 @@ function drawPlatform(
   prevPl: Platform | undefined,
   alpha: number,
   tick: number,
-  showVectors: boolean
+  showVectors: boolean,
+  scenery: Scenery
 ): void {
   const x = prevPl ? lerp(fromFP(prevPl.x), fromFP(pl.x), alpha) : fromFP(pl.x);
   const y = prevPl ? lerp(fromFP(prevPl.y), fromFP(pl.y), alpha) : fromFP(pl.y);
@@ -456,7 +461,7 @@ function drawPlatform(
       ctx.lineTo(rx - 2, y + h - 2);
       ctx.stroke();
     }
-    drawMossCap(ctx, x, y, w, pl.id, false);
+    drawMossCap(ctx, x, y, w, pl.id, false, scenery);
 
     if (showVectors && (pl.dx !== 0 || pl.dy !== 0)) {
       drawVectorArrow(ctx, x + w * 0.5, y + h * 0.5, fromFP(pl.dx) * 14, fromFP(pl.dy) * 14, '#4ADE80');
@@ -490,7 +495,7 @@ function drawPlatform(
       ctx.lineTo(rx, y + h + 2);
       ctx.stroke();
     }
-    drawMossCap(ctx, x, y, w, pl.id, w >= 85);
+    drawMossCap(ctx, x, y, w, pl.id, w >= 85, scenery);
     ctx.restore();
     return;
   }
@@ -526,7 +531,7 @@ function drawPlatform(
     ctx.moveTo(x + w * 0.68, y + 2);
     ctx.lineTo(x + w * 0.6, y + h - 2);
     ctx.stroke();
-    drawMossCap(ctx, x, y, w, pl.id, false);
+    drawMossCap(ctx, x, y, w, pl.id, false, scenery);
     ctx.restore();
     return;
   }
@@ -569,7 +574,7 @@ function drawPlatform(
 
   // Subtle hanging moss vines beneath ground bridges
   if (isGroundDeck) {
-    ctx.fillStyle = '#2B6211';
+    ctx.fillStyle = groundColors[scenery][0];
     for (let vx = x + 22; vx < x + w - 22; vx += 34) {
       const vLen = 14 + ((Math.round(vx) + pl.id * 11) % 22);
       ctx.beginPath();
@@ -582,7 +587,7 @@ function drawPlatform(
   }
 
   // Top lush Moss Grotto cap + leaf sprouts
-  drawMossCap(ctx, x, y, w, pl.id, y > 160);
+  drawMossCap(ctx, x, y, w, pl.id, y > 160, scenery);
   ctx.restore();
 }
 
@@ -1104,12 +1109,17 @@ function drawBossProjectile(
     // Glowing spore-silk bolt (can be Needle Parried!)
     const cx = x + w * 0.5;
     const cy = y + h * 0.5;
-    ctx.fillStyle = 'rgba(244, 63, 94, 0.35)';
+    if (pr.vy) {
+      ctx.translate(cx, cy);
+      ctx.rotate(Math.atan2(pr.vy * dir, Math.abs(pr.vx)));
+      ctx.translate(-cx, -cy);
+    }
+    ctx.fillStyle = pr.vy ? 'rgba(216, 180, 254, 0.5)' : 'rgba(244, 63, 94, 0.35)';
     ctx.beginPath();
     ctx.ellipse(cx - dir * 5, cy, w * 0.75, h * 0.65, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.fillStyle = '#FB7185';
+    ctx.fillStyle = pr.vy ? '#E879F9' : '#FB7185';
     ctx.strokeStyle = '#080B09';
     ctx.lineWidth = 1.4;
     ctx.beginPath();
@@ -1890,7 +1900,8 @@ export function renderPlatformer(
 
   ctx.translate(INNER_X + fx.shakeX, INNER_Y + fx.shakeY);
 
-  drawMossParallax(ctx, fx.camX, curr.scenario, curr.tick);
+  if (curr.scenery === 'grove') drawMossParallax(ctx, fx.camX, curr.scenario, curr.tick);
+  else drawScenery(ctx, curr, fx.camX, INNER_W, INNER_H);
 
   // Camera transform & clutch slow-mo zoom
   const zoom = fx.camZoom;
@@ -1915,28 +1926,31 @@ export function renderPlatformer(
   const prevDrones = new Map<number, Drone>();
   for (let i = 0; i < prev.drones.length; i++) prevDrones.set(prev.drones[i].id, prev.drones[i]);
 
+  const livingBoss = curr.bosses.find(b => b.alive);
   // Subtle world-space diegetic prompts during opening seconds of Moss Grotto
   if (isCourseId(curr.scenario) && opts.mode === 'playing') {
     ctx.save();
     ctx.font = '700 10px "JetBrains Mono", monospace';
     ctx.fillStyle = 'rgba(220, 252, 231, 0.52)';
     ctx.textAlign = 'center';
-    if (curr.tick < 340 && curr.player.skill !== Skill.Swing) {
-      ctx.fillText('STAB → SLASH → SWING', 268, 342);
+    if (curr.tick < 340 && curr.player.skill !== Skill.Swing && curr.scenario !== 12) {
+      ctx.fillText('STAB → SLASH → SWING', 255, 228);
     }
     if (curr.scenario === 0 && curr.player.skill !== Skill.Swing) {
-      ctx.fillText('DOWN + NEEDLE · POGO', 658, 294);
-    } else if (curr.scenario === 11 && curr.boss?.warden) {
-      ctx.fillText('SLASH TO PARRY SPORES', 888, 190);
-    } else if ((curr.scenario === 8 || curr.scenario === 11) && curr.boss?.alive) {
-      ctx.fillText('SLASH / POGO CROWN · LAUNCH CRATES (2×)', 2286, 174);
+      const thorns = curr.hazards.find(h => h.kind === 'spike' && fromFP(h.w) > 100);
+      if (thorns) ctx.fillText('DOWN + NEEDLE · POGO', fromFP(thorns.x + (thorns.w >> 1)), fromFP(thorns.y) - 66);
+    } else if (curr.bosses.length === 2 && curr.bosses[1].alive) {
+      ctx.fillStyle = '#F5D0FE';
+      ctx.fillText('PARRY SPORES TO HIT THE WARDEN', fromFP(curr.bosses[1].engageX) + 457, 112);
+    } else if (curr.scenario === 8 && livingBoss) {
+      ctx.fillText('SLASH / POGO CROWN · LAUNCH CRATES (2×)', fromFP(livingBoss.engageX) + 430, 146);
     }
     ctx.restore();
   }
 
   // Boss Vault seal barrier
-  if (curr.boss && curr.boss.alive && curr.boss.engaged) {
-    const barrierX = fromFP(curr.boss.engageX) - 12;
+  if (livingBoss?.engaged) {
+    const barrierX = fromFP(livingBoss.engageX) - 12;
     ctx.save();
     ctx.strokeStyle = 'rgba(167, 243, 208, 0.65)';
     ctx.lineWidth = 3;
@@ -1944,8 +1958,8 @@ export function renderPlatformer(
     ctx.beginPath();
     ctx.moveTo(barrierX, 248);
     ctx.lineTo(barrierX, 424);
-    if (curr.scenario === 11 && curr.boss.warden) {
-      const exit = fromFP(curr.boss.arenaMaxX) + 60;
+    if (curr.simVersion === 6 && curr.scenario === 11 && livingBoss.warden) {
+      const exit = fromFP(livingBoss.arenaMaxX) + 60;
       ctx.moveTo(exit, 0);
       ctx.lineTo(exit, 424);
       ctx.fillStyle = '#F0ABFC';
@@ -1963,7 +1977,7 @@ export function renderPlatformer(
     const gy = fromFP(curr.goal.y);
     const gw = fromFP(curr.goal.w);
     const gh = fromFP(curr.goal.h);
-    const locked = curr.boss !== null && curr.boss.alive;
+    const locked = !!livingBoss;
     if (gx + gw > fx.camX - 40 && gx < fx.camX + INNER_W + 40) {
       ctx.save();
       const pulse = 0.6 + Math.sin(curr.tick * 0.12) * 0.25;
@@ -2050,7 +2064,7 @@ export function renderPlatformer(
     const px = fromFP(pl.x);
     const pw = fromFP(pl.w);
     if (px + pw < fx.camX - 90 || px > fx.camX + INNER_W + 90) continue;
-    drawPlatform(ctx, pl, prevPlats.get(pl.id), alpha, curr.tick, opts.showVectors);
+    drawPlatform(ctx, pl, prevPlats.get(pl.id), alpha, curr.tick, opts.showVectors, curr.scenery);
   }
 
   // Mossy Spring-Bell Pads
@@ -2091,7 +2105,29 @@ export function renderPlatformer(
     if (sx < fx.camX - 30 || sx > fx.camX + INNER_W + 30) continue;
     ctx.save();
     ctx.translate(sx, sy);
-    if (sh.isDashCrystal) {
+    if (sh.bloom) {
+      // Gold blooms sit on optional upper paths and refill one missing Mask as a set.
+      ctx.fillStyle = '#FFE2873D';
+      ctx.beginPath();
+      ctx.arc(0, 0, 18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.rotate(0.2 * Math.sin(curr.tick / 20));
+      ctx.strokeStyle = '#482011';
+      ctx.lineWidth = 1.6;
+      for (let k = 0; k < 6; k++) {
+        ctx.rotate(Math.PI / 3);
+        ctx.fillStyle = '#FFD35F';
+        ctx.beginPath();
+        ctx.ellipse(0, -7, 3.7, 6, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#FFFCE7';
+      ctx.beginPath();
+      ctx.arc(0, 0, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (sh.isDashCrystal) {
       // Luminous fluttering white winged Silk Firefly Mote!
       const flap = Math.sin(curr.tick * 0.45 + sh.id) * 0.5;
       ctx.fillStyle = 'rgba(220, 252, 231, 0.25)';
@@ -2155,8 +2191,8 @@ export function renderPlatformer(
   }
 
   // Moss Titan Boss & Projectiles
-  if (curr.boss && curr.boss.alive) {
-    drawBoss(ctx, curr.boss, prev.boss?.id === curr.boss.id ? prev.boss : null, alpha, curr.tick, opts.showVectors);
+  for (const boss of curr.bosses) {
+    if (boss.alive) drawBoss(ctx, boss, prev.bosses.find(b => b.id === boss.id) ?? null, alpha, curr.tick, opts.showVectors);
   }
   if (curr.bossProjectiles.length > 0) {
     const prevProjs = new Map<number, BossProjectile>();
@@ -2263,6 +2299,25 @@ export function renderPlatformer(
   if (opts.mode !== 'start') {
     drawSilksongHud(ctx, curr);
     drawStyleRankHud(ctx, curr);
+    if (curr.scenario === 12 && curr.roomName) {
+      const blooms = curr.shards.filter(sh => sh.bloom && sh.taken).length;
+      const status = curr.bosses.length
+        ? livingBoss ? 'DEFEAT THE GUARDIAN' : 'GATE OPEN'
+        : `✿ ${blooms}/3   ·   ${blooms === 3 ? 'COMPLETE' : '+1 MASK'}`;
+      ctx.save();
+      ctx.fillStyle = '#080B11BE';
+      ctx.beginPath();
+      ctx.roundRect(INNER_W / 2 - 154, 8, 308, 26, 8);
+      ctx.fill();
+      ctx.font = 'bold 11px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#F9F6FF';
+      ctx.fillText(`${curr.sector}  ${curr.roomName.toUpperCase()}`, INNER_W / 2 - 72, 21);
+      ctx.fillStyle = '#FFD466';
+      ctx.fillText(status, INNER_W / 2 + 77, 21);
+      ctx.restore();
+    }
   }
 
   // Top-right deterministic telemetry stamp
@@ -2296,13 +2351,14 @@ export function renderPlatformer(
   ctx.restore();
 
   // Boss HP Gauge
-  if (curr.boss && curr.boss.alive && curr.boss.engaged) {
-    const b = curr.boss;
-    const barW = 340;
+  for (const [index, b] of curr.bosses.entries()) {
+    if (!b.engaged || !livingBoss) continue;
+    const paired = curr.bosses.length === 2;
+    const barW = paired ? 302 : 340;
     const barH = 38;
-    const bx = INNER_W * 0.5 - barW * 0.5;
+    const bx = INNER_W * 0.5 - barW * 0.5 + (paired ? (index - 0.5) * (barW + 14) : 0);
     const by = INNER_H - barH - 12;
-    const accent = b.phase === 3 ? '#FB7185' : b.phase === 2 ? '#F59E0B' : '#4ADE80';
+    const accent = !b.alive ? '#64748B' : b.warden ? '#DBA5FF' : b.phase === 3 ? '#FB7185' : b.phase === 2 ? '#F59E0B' : '#4ADE80';
 
     ctx.save();
     ctx.fillStyle = 'rgba(8, 16, 12, 0.9)';
@@ -2317,7 +2373,7 @@ export function renderPlatformer(
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
     ctx.fillStyle = '#F4F2EA';
-    ctx.fillText(`◆ ${curr.scenario === 11 ? (b.warden ? '1/2 · ' : '2/2 · ') : ''}${b.name}`, bx + 12, by + 12);
+    ctx.fillText(`◆ ${b.name}`, bx + 12, by + 12);
 
     ctx.font = '700 9px "JetBrains Mono", monospace';
     ctx.textAlign = 'right';
@@ -2332,7 +2388,7 @@ export function renderPlatformer(
             : b.action === 'volley'
               ? 'SPORE VOLLEY'
               : `PHASE 0${b.phase}`;
-    ctx.fillText(`${stateLabel} · ${b.hp}/${b.maxHp}`, bx + barW - 12, by + 12);
+    ctx.fillText(b.alive ? `${stateLabel} · ${b.hp}/${b.maxHp}` : 'DEFEATED', bx + barW - 12, by + 12);
 
     const pad = 12;
     const gap = 4;

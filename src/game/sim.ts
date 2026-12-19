@@ -10,6 +10,7 @@ import {
   clampInt,
   fromFP,
   hashMixInt,
+  isqrt,
   mulFP,
   signInt,
   sinFP,
@@ -72,7 +73,6 @@ import {
   Platform,
   PlayerState,
   RUN_MAX_SPEED_FP,
-  SIM_VERSION,
   SLASH_BUFFER_TICKS,
   AttackKind,
   STOMP_BOUNCE_VY_FP,
@@ -920,7 +920,7 @@ function spawnBossShockwaves(
   const cx = boss.x + (boss.w >> 1);
   for (const dir of [-1, 1]) {
     state.bossProjectiles.push({
-      id: boss.nextProjId++,
+      id: boss.nextProjId++, ownerId: boss.id,
       kind: 'shockwave',
       x: dir < 0 ? cx - w - toFP(12) : cx + toFP(12),
       y,
@@ -994,7 +994,7 @@ function damageBoss(
     if (method === 'crate') state.crateKills += 1;
     state.hitstopTicks = Math.max(state.hitstopTicks, 12);
     for (let i = 0; i < state.bossProjectiles.length; i++) {
-      state.bossProjectiles[i].active = false;
+      if (state.bossProjectiles[i].ownerId === boss.id) state.bossProjectiles[i].active = false;
     }
     const koBonus = awardScore(state, 900);
     if (collectEvents) {
@@ -1062,20 +1062,13 @@ function damageBoss(
     boss.phase = nextPhase;
     state.hitstopTicks = Math.max(state.hitstopTicks, 7);
     if (collectEvents) {
-      events.push({ type: 'boss_phase', x: bx, y: by, phase: nextPhase as 2 | 3 });
+      events.push({ type: 'boss_phase', name: boss.name, x: bx, y: by, phase: nextPhase as 2 | 3 });
     }
   }
 }
 
-function updateBoss(
-  state: SimState,
-  events: SimEvent[],
-  collectEvents: boolean
-): void {
-  const boss = state.boss;
-  if (!boss) return;
-
-  // Update boss projectiles even during brief transitions
+// Shots share one arena. Advance each once, independent of the number of casters.
+function updateBossProjectiles(state: SimState, boss: BossState): void {
   for (let i = state.bossProjectiles.length - 1; i >= 0; i--) {
     const pr = state.bossProjectiles[i];
     if (!pr.active) {
@@ -1088,6 +1081,7 @@ function updateBoss(
     pr.y += pr.vy;
     if (
       pr.lifeTicks <= 0 ||
+      (pr.vy !== 0 && (pr.y > boss.floorY || pr.y + pr.h < 0)) ||
       pr.x + pr.w < boss.arenaMinX - toFP(26) ||
       pr.x > boss.arenaMaxX + toFP(90)
     ) {
@@ -1095,31 +1089,14 @@ function updateBoss(
       state.bossProjectiles.splice(i, 1);
     }
   }
+}
 
-  if (!boss.alive) return;
-
-  const p = state.player;
-  if (boss.invulnTicks > 0) boss.invulnTicks -= 1;
-  if (boss.hitFlashTicks > 0) boss.hitFlashTicks -= 1;
-  if (boss.nearMissCd > 0) boss.nearMissCd -= 1;
-
-  // Engage once the player enters the Boss Vault (or Combo-Trial Warden Arena)
-  if (!boss.engaged) {
-    boss.gearAngle = (boss.gearAngle + 4) & ANGLE_MASK;
-    if (p.x >= boss.engageX) {
-      boss.engaged = true;
-      boss.action = 'stalk';
-      boss.actionTimer = 46;
-      state.sector = state.scenario === 11 && boss.warden ? 2 : 4;
-    }
-    return;
-  }
-
-  // Deterministic overhead gantry crate respawn when arena runs out of crates
+function updateArenaCrates(state: SimState, boss: BossState): void {
+  const offset = state.simVersion === 6 ? 0 : boss.engageX - toFP(1858);
   let arenaCrates = 0;
   for (let i = 0; i < state.crates.length; i++) {
     const c = state.crates[i];
-    if (c.active && c.x >= toFP(1860)) arenaCrates += 1;
+    if (c.active && c.x >= offset + toFP(1860)) arenaCrates += 1;
   }
   if (arenaCrates < 2) {
     if (boss.crateRespawnTimer <= 0) {
@@ -1128,11 +1105,11 @@ function updateBoss(
       boss.crateRespawnTimer -= 1;
       if (boss.crateRespawnTimer === 0) {
         const bossCx = boss.x + (boss.w >> 1);
-        const slotA = toFP(2136);
-        const slotB = toFP(2408);
+        const slotA = offset + toFP(2136);
+        const slotB = offset + toFP(2408);
         const dropX = absInt(bossCx - slotA) >= absInt(bossCx - slotB) ? slotA : slotB;
         // Reuse an inactive crate slot so entity counts stay strictly bounded
-        const inactive = state.crates.find((c) => !c.active && c.x >= toFP(1800)) ??
+        const inactive = state.crates.find((c) => !c.active && c.x >= offset + toFP(1800)) ??
           state.crates.find((c) => !c.active);
         if (inactive) {
           inactive.active = true;
@@ -1163,7 +1140,35 @@ function updateBoss(
   } else {
     boss.crateRespawnTimer = 0;
   }
+}
 
+function updateBoss(state: SimState, boss: BossState, events: SimEvent[], collectEvents: boolean): void {
+  if (!boss.alive) return;
+  const hovering = boss.warden && state.bosses.length === 2 && state.bosses[0].alive;
+  const p = state.player;
+  if (boss.invulnTicks > 0) boss.invulnTicks -= 1;
+  if (boss.hitFlashTicks > 0) boss.hitFlashTicks -= 1;
+  if (boss.nearMissCd > 0) boss.nearMissCd -= 1;
+
+  // Engage once the player enters the Boss Vault (or Combo-Trial Warden Arena)
+  if (!boss.engaged) {
+    boss.gearAngle = (boss.gearAngle + 4) & ANGLE_MASK;
+    if (p.x >= boss.engageX) {
+      boss.engaged = true;
+      if (state.simVersion >= 7) {
+        // A player can sail over the entry checkpoint and still enter the fight.
+        p.spawnX = boss.engageX;
+        p.spawnY = boss.floorY - p.h - toFP(2);
+      }
+      boss.action = 'stalk';
+      boss.actionTimer = hovering ? 14 : 46;
+      if (state.scenario !== 12) state.sector = state.simVersion === 6 && state.scenario === 11 && boss.warden ? 2 : 4;
+    }
+    return;
+  }
+
+  // One crate dispenser per arena, including after the Titan falls.
+  if (boss === state.bosses.find(b => b.alive)) updateArenaCrates(state, boss);
   const pCx = p.x + (p.w >> 1);
   const bCx = boss.x + (boss.w >> 1);
   const toPlayerDir = pCx >= bCx ? 1 : -1;
@@ -1181,7 +1186,8 @@ function updateBoss(
 
   if (boss.action === 'stalk') {
     boss.facing = toPlayerDir;
-    const walkSpd = 270 + boss.phase * 65;
+    // Keep the elevated caster at range. Both bosses still take hits during the other's attacks.
+    const walkSpd = hovering ? (absInt(pCx - bCx) < toFP(255) ? -420 : 330) : 270 + boss.phase * 65;
     boss.vx = approachInt(boss.vx, toPlayerDir * walkSpd, 64);
     if (boss.actionTimer <= 0) {
       if (boss.warden) {
@@ -1278,17 +1284,21 @@ function updateBoss(
         const isHigh = boss.shotsRemaining === 2 && boss.phase >= 3;
         const boltW = toFP(20);
         const boltH = toFP(12);
-        const boltX = boss.facing > 0 ? boss.x + boss.w : boss.x - boltW;
+        const boltX = hovering ? bCx - (boltW >> 1) : boss.facing > 0 ? boss.x + boss.w : boss.x - boltW;
         const boltY = boss.y + boss.h - (isHigh ? toFP(52) : toFP(24));
+        const speed = 960 + boss.phase * 120;
+        const dx = pCx - bCx;
+        const dy = p.y + (p.h >> 1) - boltY - (boltH >> 1);
+        const distance = hovering ? Math.max(1, isqrt(dx * dx + dy * dy)) : 1;
         state.bossProjectiles.push({
-          id: boss.nextProjId++,
+          id: boss.nextProjId++, ownerId: boss.id,
           kind: 'bolt',
           x: boltX,
           y: boltY,
           w: boltW,
           h: boltH,
-          vx: boss.facing * (960 + boss.phase * 120),
-          vy: 0,
+          vx: hovering ? Math.trunc(dx * speed / distance) : boss.facing * speed,
+          vy: hovering ? Math.trunc(dy * speed / distance) : 0,
           lifeTicks: 165,
           active: true,
           nearMissCd: 0,
@@ -1318,7 +1328,10 @@ function updateBoss(
 
   // Integrate boss deterministic integer physics
   boss.x = clampInt(boss.x + boss.vx, boss.arenaMinX, boss.arenaMaxX - boss.w);
-  if (!boss.grounded) {
+  if (hovering) {
+    boss.y = toFP(180) + mulFP(toFP(17), sinFP(boss.gearAngle));
+    boss.vy = 0;
+  } else if (!boss.grounded) {
     boss.vy = Math.min(MAX_FALL_SPEED_FP, boss.vy + 132);
     boss.y += boss.vy;
     if (boss.y + boss.h >= boss.floorY) {
@@ -1755,8 +1768,9 @@ export function stepSimulationInPlace(
   }
 
   // Update Boss Monster state machine & crate-vs-boss impacts
-  if (state.boss) {
-    updateBoss(state, events, collectEvents);
+  if (state.bosses.length) {
+    updateBossProjectiles(state, state.bosses[0]);
+    for (const boss of state.bosses) updateBoss(state, boss, events, collectEvents);
   }
 
   // Update shard spin & checkpoint flag animation
@@ -2498,6 +2512,12 @@ export function stepSimulationInPlace(
     if (sh.taken) continue;
     if (aabbOverlap(p.x, p.y, p.w, p.h, sh.x - shardR, sh.y - shardR, shardR * 2, shardR * 2)) {
       sh.taken = true;
+      if (sh.bloom && state.shards.every(item => !item.bloom || item.taken)) {
+        const healed = p.hp < p.maxHp;
+        if (healed) p.hp++;
+        state.score += 1000;
+        if (collectEvents) events.push({ type: 'bloom', healed });
+      }
       state.shardsTaken += 1;
       if (sh.isDashCrystal) {
         p.airDashReady = true;
@@ -2693,6 +2713,12 @@ export function stepSimulationInPlace(
         p.slashHitIds.push(pr.id);
         pr.active = false;
         state.bossProjectiles.splice(i, 1);
+        // Return the Warden's own spore. This gives grounded players a way to
+        // focus the airborne threat without interrupting the Titan's pattern.
+        const caster = state.bosses.find(b => b.id === pr.ownerId);
+        if (state.bosses.length === 2 && caster?.alive && caster.warden) {
+          damageBoss(state, caster, 2, 'needle', events, collectEvents);
+        }
         grantSilk(p, 2);
         bumpCombo(state, 2);
         awardScore(state, 160);
@@ -2733,8 +2759,8 @@ export function stepSimulationInPlace(
     }
 
     // Invulnerable bosses cannot consume charges or supply Silk.
-    if (state.boss && state.boss.alive && !p.slashHitIds.includes(state.boss.id)) {
-      const b = state.boss;
+    for (const b of state.bosses) {
+      if (!b.alive || p.slashHitIds.includes(b.id)) continue;
       if (aabbOverlap(sx, sy, sw, sh, b.x, b.y, b.w, b.h)) {
         p.slashHitIds.push(b.id);
         if (b.invulnTicks === 0) {
@@ -2889,11 +2915,11 @@ export function stepSimulationInPlace(
   }
 
   // 9b. Boss Monster & Boss Projectile interactions
-  if (state.boss && state.boss.alive) {
-    const b = state.boss;
-    // Soft vault entrance lock once the boss battle is engaged
+  for (const b of state.bosses) {
+    // Prevent a finishing knockback from pushing the player out of the camera.
+    if (!b.alive && state.simVersion === 6) continue;
     const lockX = b.engageX - toFP(10);
-    if (state.scenario === 11 && b.warden && p.x + p.w > b.arenaMaxX + toFP(60)) {
+    if (state.simVersion === 6 && state.scenario === 11 && b.warden && p.x + p.w > b.arenaMaxX + toFP(60)) {
       p.x = b.arenaMaxX + toFP(60) - p.w;
       if (p.vx > 0) p.vx = 0;
     }
@@ -2902,6 +2928,7 @@ export function stepSimulationInPlace(
       if (p.vx < 0) p.vx = 0;
     }
 
+    if (!b.alive) continue;
     if (aabbOverlap(p.x, p.y, p.w, p.h, b.x, b.y, b.w, b.h)) {
       const isCrownStomp = p.vy > 0 && p.y + p.h <= b.y + toFP(34);
       const isDashStrike =
@@ -3020,17 +3047,21 @@ export function stepSimulationInPlace(
     if (state.gameOver !== 0) return events;
   }
 
-  // Switch arenas after combat resolution so a hit cannot touch both bosses.
-  if (state.scenario === 11 && state.boss?.warden && !state.boss.alive) {
+  // Saved TL6 Twin Vaults runs used two successive arenas.
+  if (state.simVersion === 6 && state.scenario === 11 && state.bosses[0].warden && !state.bosses[0].alive) {
     state.bossProjectiles.length = 0;
-    state.boss = createTitan(state.boss.id + 2, state.rngState & 1);
+    state.bosses[0] = createTitan(state.bosses[0].id + 2, state.rngState & 1);
   }
 
   // 11. Goal gate completion check (remains sealed while boss monster is alive)
   const g = state.goal;
-  const goalLocked = state.boss !== null && state.boss.alive;
+  const goalLocked = state.bosses.some(b => b.alive);
   if (!goalLocked && aabbOverlap(p.x, p.y, p.w, p.h, g.x, g.y, g.w, g.h)) {
     if (state.scenario === 12) {
+      if (state.bosses.length) {
+        p.hp = Math.min(p.maxHp, p.hp + 1);
+        p.silk = p.maxSilk;
+      }
       enterNextRoom(state);
       if (collectEvents) events.push({
         type: 'checkpoint', room: true, sector: state.sector,
@@ -3077,7 +3108,7 @@ export function stepSimulationInPlace(
 // Replace the room and transient movement state only. The recording, combat
 // history, score, resources and simulation clock belong to the entire run.
 function enterNextRoom(state: SimState): void {
-  const next = createInitialState(state.seed, 12, state.sector + 1);
+  const next = createInitialState(state.seed, 12, state.sector + 1, state.simVersion);
   const p = state.player;
   state.player = {
     ...next.player, hp: p.hp, silk: p.silk, skill: p.skill,
@@ -3085,6 +3116,8 @@ function enterNextRoom(state: SimState): void {
     prevSlashHeld: p.prevSlashHeld, prevBindHeld: p.prevBindHeld,
   };
   state.sector = next.sector;
+  state.roomName = next.roomName;
+  state.scenery = next.scenery;
   state.rngState = next.rngState;
   state.levelW = next.levelW;
   state.maxX = next.maxX;
@@ -3094,6 +3127,9 @@ function enterNextRoom(state: SimState): void {
   state.hazards = next.hazards;
   state.drones = next.drones;
   state.shards = next.shards;
+  state.bosses = next.bosses;
+  state.bossProjectiles = next.bossProjectiles;
+  state.checkpoints = next.checkpoints;
   state.goal = next.goal;
   state.totalShards += next.totalShards;
   state.score += 500;
@@ -3110,7 +3146,7 @@ export function cloneState(s: SimState): SimState {
     drones: s.drones.map((d) => ({ ...d })),
     shards: s.shards.map((sh) => ({ ...sh })),
     checkpoints: s.checkpoints.map((cp) => ({ ...cp })),
-    boss: s.boss ? { ...s.boss } : null,
+    bosses: s.bosses.map(b => ({ ...b })),
     bossProjectiles: s.bossProjectiles.map((pr) => ({ ...pr })),
     goal: { ...s.goal },
     // Recorded moments never change. Only the list is pushed or popped.
@@ -3131,7 +3167,7 @@ export function deserializeState(raw: string): SimState {
  */
 export function hashState(s: SimState): number {
   let h = FNV_OFFSET;
-  h = hashMixInt(h, SIM_VERSION);
+  h = hashMixInt(h, s.simVersion);
   h = hashMixInt(h, s.tick);
   h = hashMixInt(h, s.seed);
   h = hashMixInt(h, s.rngState);
@@ -3272,8 +3308,7 @@ export function hashState(s: SimState): number {
     h = hashMixInt(h, s.checkpoints[i].activated ? 1 : 0);
   }
 
-  if (s.boss) {
-    const b = s.boss;
+  for (const b of s.bosses) {
     h = hashMixInt(h, b.alive ? 1 : 0);
     h = hashMixInt(h, b.engaged ? 1 : 0);
     h = hashMixInt(h, b.hp);
@@ -3291,6 +3326,12 @@ export function hashState(s: SimState): number {
     h = hashMixInt(h, b.shotsRemaining);
     h = hashMixInt(h, b.warden ? 1 : 0);
     h = hashMixInt(h, b.engageX);
+    if (s.simVersion >= 7) {
+      h = hashMixInt(h, b.id);
+      h = hashMixInt(h, b.targetX);
+      h = hashMixInt(h, b.gearAngle);
+      h = hashMixInt(h, b.nextProjId);
+    }
   }
 
   for (let i = 0; i < s.bossProjectiles.length; i++) {
@@ -3300,6 +3341,10 @@ export function hashState(s: SimState): number {
     h = hashMixInt(h, pr.y);
     h = hashMixInt(h, pr.vx);
     h = hashMixInt(h, pr.lifeTicks);
+    if (s.simVersion >= 7) {
+      h = hashMixInt(h, pr.ownerId);
+      h = hashMixInt(h, pr.vy);
+    }
   }
 
   for (let i = 0; i < s.clutches.length; i++) {

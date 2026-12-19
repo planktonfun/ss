@@ -152,7 +152,7 @@ interface EndSummary {
 
 function makeFreshSeed(prev: number): number {
   const mixed = ((Math.imul(prev ^ 0x5bd1e995, 1597334677) >>> 0) + (Date.now() & 0xfff)) % 9000;
-  return 1000 + mixed;
+  return 1000 + (1000 + mixed === prev ? (mixed + 1) % 9000 : mixed);
 }
 
 function randomLoomSeed(previous: number): number {
@@ -190,21 +190,21 @@ function toHud(state: SimState, hash: number): HudSnapshot {
 export function App() {
   const [selectedLevel, setSelectedLevel] = useState<CourseId>(0);
   const [startingSkill, setStartingSkill] = useState<SkillId>(Skill.Stab);
-  // Golden deterministic bot benchmark tape computed from real engine
+  const [selectedSeed, setSelectedSeed] = useState<number>(4821);
+  // Show the actual selected route, including a player's last endless seed.
   const benchmarkTape = useMemo(
     () =>
       buildBotTape(
-        4821,
+        selectedSeed,
         selectedLevel >= 8 ? 3200 : 2200,
-        `${getCourse(selectedLevel).name.toUpperCase()} · 4821`,
+        `${getCourse(selectedLevel).name.toUpperCase()} · ${selectedSeed}`,
         'bot',
         selectedLevel
       ),
-    [selectedLevel]
+    [selectedLevel, selectedSeed]
   );
 
   const [mode, setMode] = useState<GameMode>('start');
-  const [selectedSeed, setSelectedSeed] = useState<number>(4821);
   const [showVectors, setShowVectors] = useState<boolean>(false);
   const [muted, setMuted] = useState<boolean>(() => {
     const m = loadMutedPref();

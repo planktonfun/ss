@@ -102,7 +102,7 @@ export const QaDrawer: React.FC<QaDrawerProps> = ({
     } catch (err) {
       setTokenMsg({
         ok: false,
-        text: err instanceof Error ? err.message : 'Invalid TL6 token',
+        text: err instanceof Error ? err.message : 'Invalid replay token',
       });
     }
   };
@@ -383,7 +383,7 @@ export const QaDrawer: React.FC<QaDrawerProps> = ({
       <div className="border-t border-white/10 bg-[#16191F] px-3.5 py-2.5">
         <div className="mb-1.5 flex items-center justify-between">
           <span className="font-mono-tech text-[10px] font-semibold tracking-wider text-white/55">
-            TL6 TAPE TOKEN (RLE + CRC)
+            TL7 TAPE TOKEN (RLE + CRC)
           </span>
           <button
             type="button"
@@ -403,7 +403,7 @@ export const QaDrawer: React.FC<QaDrawerProps> = ({
               setTokenInput(e.target.value);
               setTokenMsg(null);
             }}
-            placeholder="Paste TL6.<seed>.<scn>.<crc>..."
+            placeholder="Paste TL7.<seed>.<scn>.<crc>..."
             className="h-7 min-w-0 flex-1 rounded border border-white/12 bg-[#111418] px-2 font-mono-tech text-[10px] text-[#F4F0E6] placeholder:text-white/28 focus:border-[#FF4D1A] focus:outline-none"
           />
           <button
