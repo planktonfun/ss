@@ -3,6 +3,7 @@ import { Bot, Play, Sparkles, Trash2, Trophy, X } from 'lucide-react';
 import { formatShortHash } from '../game/fixed';
 import { getCourse } from '../game/courses';
 import { ReplayTape } from '../game/replay';
+import { SIM_VERSION } from '../game/types';
 import { HighScoreEntry } from '../game/storage';
 
 interface ScoresModalProps {
@@ -97,7 +98,7 @@ export const ScoresModal: React.FC<ScoresModalProps> = ({
                               : 'bg-white/10 text-white/55'
                           }`}
                         >
-                          {entry.victory ? 'CLEAR' : `S0${entry.sector}`}
+                          {entry.victory ? 'CLEAR' : entry.scenario === 12 ? `ROOM ${entry.sector}` : `S0${entry.sector}`}
                         </span>
                         <span className="font-mono-tech text-[10px] text-[#FFD166]">
                           ◆{entry.clutches} clutch
@@ -108,7 +109,10 @@ export const ScoresModal: React.FC<ScoresModalProps> = ({
                       </div>
                     </div>
                   </div>
-                  {entry.tapeToken && (
+                  {entry.tapeToken && !entry.tapeToken.startsWith(`TL${SIM_VERSION}.`) && (
+                    <span className="text-[10px] text-white/50">LEGACY SCORE</span>
+                  )}
+                  {entry.tapeToken.startsWith(`TL${SIM_VERSION}.`) && (
                     <div className="flex shrink-0 items-center gap-1">
                       {entry.clutches > 0 && (
                         <button

@@ -133,3 +133,101 @@ input[type='range'].tick-scrubber::-moz-range-thumb {
 .animate-pulse-soft {
   animation: pulseSoft 1.8s ease-in-out infinite;
 }
+
+.skill-bar, .skill-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.skill-bar {
+  width: min(100%, 488px);
+  font: 700 11px var(--font-mono);
+  gap: 14px;
+  margin: 12px auto 0;
+}
+
+.skill-pair-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  grid-column: 1 / -1;
+  color: #c1daca;
+  text-transform: uppercase;
+  font-size: 10px;
+  letter-spacing: .2em;
+}
+
+.skill-pair-name::before, .skill-pair-name::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: #b6f4ce30;
+}
+
+.skill-bar button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 42px;
+  border: 1px solid #ffffff24;
+  border-radius: 7px;
+  background: #07110ed9;
+  touch-action: none;
+  cursor: pointer;
+  transition: background-color .12s, border-color .12s;
+}
+
+.skill-bar kbd {
+  font: inherit;
+  color: #ffffffa6;
+}
+
+.skill-bar button:hover { border-color: currentColor; }
+.skill-bar button:active { transform: scale(.96); }
+.skill-bar-live { position: relative; margin: 0 auto; flex-shrink: 0; }
+.skill-bar-live .skill-pair-name { display: none; }
+
+@media (max-width: 540px) {
+  .skill-bar { gap: 8px; font-size: 10px; }
+  .skill-pair { gap: 4px; }
+  .skill-bar button { gap: 3px; }
+  .skill-bar svg { width: 16px; }
+}
+
+@media (max-height: 500px) {
+  .skill-bar { margin-top: 4px; }
+  .skill-bar button { min-height: 34px; }
+  .skill-bar-live { margin: 0; }
+  .start-panel { padding-block: 8px; }
+  .start-panel .course-description, .start-panel .menu-subtitle { display: none; }
+}
+
+@media (pointer: coarse) and (min-width: 720px) {
+  .skill-bar-live { width: min(406px, 100vw - 474px); margin-bottom: 18px; transform: translateX(-26px); }
+  .skill-bar-live kbd { display: none; }
+  .skill-bar-live button { gap: 3px; min-height: 46px; }
+}
+@media (pointer: coarse) and (max-width: 719px) {
+  .skill-bar-live { margin-bottom: min(20vw, 90px); }
+}
+@media (pointer: coarse) and (max-height: 500px) and (max-width: 719px) {
+  .skill-bar-live { margin-bottom: 0; width: calc(100vw - 278px); transform: translateX(-23px); }
+  .skill-bar-live kbd, .skill-bar-live svg { display: none; }
+  .touch-pad > button { width: 40px; height: 40px; }
+  .touch-pad { bottom: 9px; }
+}
+
+@media (max-height: 500px) {
+  .course-selector button { padding-block: 2px; }
+  .course-selector .course-name { margin-top: 0; }
+  .course-name { font-size: 9px; }
+}
+@media (pointer: coarse) {
+  .keyboard-guide { display: none; }
+}
+@media (max-width: 360px) {
+  .skill-bar kbd { display: none; }
+  .start-panel { padding-inline: 12px; }
+}

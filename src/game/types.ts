@@ -1,6 +1,6 @@
 import { toFP } from './fixed';
 
-export const SIM_VERSION = 5;
+export const SIM_VERSION = 6;
 export const TICK_RATE = 60;
 export const FIXED_DT_MS = 1000 / TICK_RATE;
 
@@ -25,11 +25,13 @@ export const INPUT_UP = 1 << 2;
 export const INPUT_DOWN = 1 << 3;
 export const INPUT_JUMP = 1 << 4;
 export const INPUT_DASH = 1 << 5;
-export const INPUT_SLASH = 1 << 6;
+export const INPUT_USE = 1 << 6;
 export const INPUT_BIND = 1 << 7;
-export const INPUT_WEAPON_NEEDLE = 1 << 8;
-export const INPUT_WEAPON_WHIP = 1 << 9;
-export const INPUT_WEAPON_HAMMER = 1 << 10;
+export const INPUT_SKILL_STAB = 1 << 8;
+export const INPUT_SKILL_SLASH = 1 << 9;
+export const INPUT_SKILL_SWING = 1 << 10;
+export const INPUT_SKILL_REGEN = 1 << 11;
+export const SKILL_INPUTS = [INPUT_SKILL_STAB, INPUT_SKILL_SLASH, INPUT_SKILL_SWING, INPUT_SKILL_REGEN] as const;
 export const INPUT_MASK_ALL = 0x0fff;
 
 // Deterministic Q24.8 platformer physics constants (1 px = 256 subpixels)
@@ -74,24 +76,38 @@ export const DASH_ACTIVE_TICKS = 10;
 export const DASH_COOLDOWN_TICKS = 20;
 export const DASH_BUFFER_TICKS = 6;
 
-export const SLASH_ACTIVE_TICKS = 8;
-export const SLASH_COOLDOWN_TICKS = 15;
 export const SLASH_BUFFER_TICKS = 5;
 export const POGO_BOUNCE_VY_FP = -2560;
 
-export type WeaponId = 0 | 1 | 2; // 0 = Needle, 1 = Thread-Whip, 2 = Bone-Hammer
-export const WEAPON_COUNT = 3;
+export const Skill = { Stab: 0, Slash: 1, Swing: 2, Regen: 3 } as const;
+export type SkillId = typeof Skill[keyof typeof Skill];
+export const SKILL_COUNT = SKILL_INPUTS.length;
+export const SKILL_NAMES = ['STAB', 'SLASH', 'SWING', 'REGEN'] as const;
+export const SKILL_COLORS = ['#67E8F9', '#FBBF24', '#C4B5FD', '#86EFAC'] as const;
+
+export function skillFromInput(mask: number): SkillId | null {
+  const index = SKILL_INPUTS.findIndex((bit) => (mask & bit) !== 0);
+  return index === -1 ? null : index as SkillId;
+}
+
+export interface SilkLine {
+  readonly x: number;
+  readonly length: number;
+  readonly castTick: number;
+  readonly comboReady: boolean;
+}
+
+export type HitMethod = 'stomp' | 'dash' | 'crate' | 'needle' | 'silk';
 
 export type AttackKind =
   | 'needle_thrust'
   | 'needle_up'
   | 'needle_pogo'
-  | 'whip_sweep'
-  | 'whip_up'
-  | 'whip_pogo'
-  | 'hammer_slam'
-  | 'hammer_up'
-  | 'hammer_dive'
+  | 'slash_sweep'
+  | 'slash_up'
+  | 'slash_pogo'
+  | 'silk_swing'
+  | 'regen'
   | 'dash_strike'
   | 'stomp'
   | 'crate_crush';
@@ -121,7 +137,7 @@ export const CRUMBLE_RESPAWN_TICKS = 135;
 export const NEAR_MISS_GAP_FP = toFP(18);
 export const EDGE_LAND_GRIP_FP = toFP(9);
 
-export type ScenarioId = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
+export type ScenarioId = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
 
 export type PlatformKind = 'solid' | 'oneway' | 'moving' | 'crumble';
 
@@ -208,6 +224,7 @@ export interface Drone {
   poise: number;
   maxPoise: number;
   staggerTicks: number;
+  markTicks: number;
   launchTicks: number;
   hitFlashTicks: number;
   respawnIn: number;
@@ -308,8 +325,10 @@ export type ClutchKind =
   | 'LASER_THREAD'
   | 'WALL_SAVE'
   | 'CRATE_KO'
+  | 'SKILL_KO'
   | 'NEEDLE_POGO'
-  | 'SILK_BIND'
+  | 'SILK_COMBO'
+  | 'SILK_REGEN'
   | 'BOSS_HIT'
   | 'BOSS_SLAY'
   | 'LAST_HP';
@@ -371,9 +390,11 @@ export interface PlayerState {
   slashComboWindowTicks: number;
   slashAttackKind: AttackKind;
   slashHitIds: number[];
-  weapon: WeaponId;
-  weaponSwapCancelTicks: number;
-  weaponSwapFlashTicks: number;
+  skill: SkillId;
+  silkLine: SilkLine | null;
+  chargedTicks: number;
+  skillSwapCancelTicks: number;
+  skillSwapFlashTicks: number;
   pendingSwapCancelBonus: number;
   bindTicks: number;
   silk: number;
@@ -432,7 +453,7 @@ export interface SimState {
   stylePulseTicks: number;
   comboActiveTicks: number;
   lastHitTick: number;
-  styleLastWeapon: WeaponId;
+  styleLastSkill: SkillId;
   styleLastAttack: number;
   styleSameCount: number;
   styleHistory: number[];
@@ -456,14 +477,15 @@ export type SimEvent =
   | { type: 'jump'; x: number; y: number; kind: 'ground' | 'coyote' | 'wall' | 'buffer'; dir: number }
   | { type: 'land'; x: number; y: number; impact: number }
   | { type: 'dash'; x: number; y: number; dx: number; dy: number }
-  | { type: 'slash'; x: number; y: number; dir: SlashDir; facing: number; weapon: WeaponId; comboStep: number; attackKind: AttackKind }
-  | { type: 'hammer_impact'; x: number; y: number; facing: number; dir: SlashDir; comboStep: number; attackKind: AttackKind }
-  | { type: 'weapon_swap'; x: number; y: number; weapon: WeaponId }
+  | { type: 'slash'; x: number; y: number; dir: SlashDir; facing: number; skill: SkillId; comboStep: number; attackKind: AttackKind }
+  | { type: 'skill_link'; x: number; y: number; label: 'LAUNCH' | 'SILK STRIKE' | 'AIR COMBO' | 'COMBO SAVED' }
+  | { type: 'silk_release'; x: number; y: number }
+  | { type: 'skill_swap'; x: number; y: number; skill: SkillId }
   | { type: 'style_rank'; x: number; y: number; rank: number; label: string }
-  | { type: 'enemy_hit'; x: number; y: number; damage: number; killed: boolean; style: number; weapon: WeaponId; comboStep: number; attackKind: AttackKind; attack: number }
+  | { type: 'enemy_hit'; x: number; y: number; damage: number; killed: boolean; style: number; skill: SkillId; comboStep: number; attackKind: AttackKind; attack: number }
   | { type: 'poise_break'; x: number; y: number }
-  | { type: 'pogo'; x: number; y: number; target: 'hazard' | 'drone' | 'crate' | 'boss'; weapon: WeaponId; attackKind: AttackKind }
-  | { type: 'parry'; x: number; y: number; weapon: WeaponId; attackKind: AttackKind }
+  | { type: 'pogo'; x: number; y: number; target: 'hazard' | 'drone' | 'crate' | 'boss'; skill: SkillId; attackKind: AttackKind }
+  | { type: 'parry'; x: number; y: number; skill: SkillId; attackKind: AttackKind }
   | { type: 'bind_start'; x: number; y: number }
   | { type: 'bind_heal'; x: number; y: number; hp: number }
   | { type: 'spring'; x: number; y: number }
@@ -471,14 +493,14 @@ export type SimEvent =
   | { type: 'crumble_start'; x: number; y: number; w: number }
   | { type: 'crumble_break'; x: number; y: number; w: number; h: number }
   | { type: 'shard'; x: number; y: number; points: number; isCrystal: boolean; multiplier: number }
-  | { type: 'drone_kill'; x: number; y: number; method: 'stomp' | 'dash' | 'crate' | 'needle'; points: number }
-  | { type: 'boss_hit'; x: number; y: number; dmg: number; hpLeft: number; method: 'stomp' | 'dash' | 'crate' | 'needle'; weapon: WeaponId; comboStep: number; attackKind: AttackKind; points: number }
+  | { type: 'drone_kill'; x: number; y: number; method: HitMethod; points: number }
+  | { type: 'boss_hit'; x: number; y: number; dmg: number; hpLeft: number; method: HitMethod; skill: SkillId; comboStep: number; attackKind: AttackKind; points: number }
   | { type: 'boss_slam'; x: number; y: number; phase: 1 | 2 | 3 }
   | { type: 'boss_charge'; x: number; y: number; dir: number }
   | { type: 'boss_fire'; x: number; y: number; dir: number }
   | { type: 'boss_phase'; x: number; y: number; phase: 2 | 3 }
-  | { type: 'boss_defeat'; x: number; y: number; points: number }
-  | { type: 'checkpoint'; x: number; y: number; sector: number }
+  | { type: 'boss_defeat'; name: string; x: number; y: number; points: number }
+  | { type: 'checkpoint'; room?: boolean; x: number; y: number; sector: number }
   | { type: 'clutch'; moment: ClutchMoment }
   | { type: 'player_hit'; x: number; y: number; hpLeft: number; pit: boolean }
   | { type: 'respawn'; x: number; y: number }

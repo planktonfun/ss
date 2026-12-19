@@ -1,5 +1,5 @@
 import { fromFP } from './fixed';
-import { BEZEL_LEFT, BEZEL_RIGHT, SimEvent, SimState, VIEW_W } from './types';
+import { BEZEL_LEFT, BEZEL_RIGHT, SimEvent, SimState, Skill, SKILL_COLORS, VIEW_W } from './types';
 
 export interface Particle {
   x: number;
@@ -49,6 +49,7 @@ export interface FloatText {
   life: number;
   maxLife: number;
   isClutch?: boolean;
+  isLink?: boolean;
 }
 
 export interface ScarfNode {
@@ -363,8 +364,12 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
         );
         break;
 
+      case 'silk_release':
+        burst(fx, ev.x, ev.y, 9, ['#EDE9FE', '#C4B5FD'], 75, 180, 1.4, 3.2, 50, 0, 20, 'tri');
+        break;
+
       case 'slash': {
-        if (ev.weapon === 0) {
+        if (ev.skill === Skill.Stab) {
           // Needle: tight high-speed cyan/white piercing thrust sparks
           const tipX = ev.x + (ev.dir === 0 ? ev.facing * 34 : 0);
           const tipY = ev.y + (ev.dir === 1 ? -28 : ev.dir === 2 ? 22 : -2);
@@ -383,8 +388,8 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
             ev.dir === 1 ? -160 : ev.dir === 2 ? 150 : 0,
             'rect'
           );
-        } else if (ev.weapon === 1) {
-          // Thread-Whip: wide sweeping crimson & gold silk filament ribbon motes
+        } else if (ev.skill === Skill.Slash) {
+          // Needle Slash leaves gold flecks along its arc
           fx.rings.push({
             x: ev.x + (ev.dir === 0 ? ev.facing * 14 : 0),
             y: ev.y + (ev.dir === 1 ? -14 : ev.dir === 2 ? 14 : 0),
@@ -410,75 +415,33 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
             -20,
             'tri'
           );
-        } else {
-          // Bone-Hammer: heavy windup tension motes rising around the Weaver
-          fx.squashX = 0.84;
-          fx.squashY = 1.22;
-          burst(
-            fx,
-            ev.x - ev.facing * 8,
-            ev.y + 8,
-            7,
-            ['#F59E0B', '#D6D3D1', '#84CC16'],
-            30,
-            95,
-            2.4,
-            4.6,
-            -90,
-            0,
-            -55,
-            'rect'
-          );
+        } else if (ev.skill === Skill.Swing) {
+          burst(fx, ev.x, ev.y, 10, ['#FAF5FF', '#C4B5FD', '#A78BFA'], 60, 185, 1.5, 3, 30, 0, -60, 'tri');
         }
         break;
       }
 
-      case 'hammer_impact':
-        fx.squashX = 1.32;
-        fx.squashY = 0.72;
-        fx.shakeMag = Math.max(fx.shakeMag, 8.4);
-        fx.goldFlash = Math.max(fx.goldFlash, 0.22);
-        fx.rings.push({
-          x: ev.x,
-          y: ev.y,
-          radius: 10,
-          maxRadius: 72,
-          life: 0.32,
-          maxLife: 0.32,
-          color: '#F59E0B',
-          width: 3.8,
+      case 'skill_link': {
+        const color = ev.label === 'COMBO SAVED' ? SKILL_COLORS[Skill.Regen]
+          : ev.label === 'LAUNCH' ? SKILL_COLORS[Skill.Slash] : SKILL_COLORS[Skill.Swing];
+        // Separate rapid link callouts, including launch into an immediate swing.
+        const y = ev.y - 63;
+        for (const earlier of fx.texts) {
+          if (earlier.isLink && Math.abs(earlier.x - ev.x) < 90 && Math.abs(earlier.y - y) < 18) {
+            earlier.y = y - 18;
+          }
+        }
+        fx.texts.push({
+          x: ev.x, y, vy: -52, text: ev.label, isLink: true,
+          color, size: 12, life: 0.64, maxLife: 0.64,
         });
-        fx.rings.push({
-          x: ev.x,
-          y: ev.y,
-          radius: 6,
-          maxRadius: 46,
-          life: 0.24,
-          maxLife: 0.24,
-          color: '#84CC16',
-          width: 2.2,
-        });
-        burst(
-          fx,
-          ev.x,
-          ev.y,
-          18,
-          ['#E7E5E4', '#78716C', '#84CC16', '#F59E0B', '#FEF08A'],
-          85,
-          290,
-          3.2,
-          7.2,
-          520,
-          ev.facing * 50,
-          -145,
-          'rect'
-        );
         break;
+      }
 
       case 'enemy_hit':
-        if (ev.weapon === 0) {
+        if (ev.skill === Skill.Stab) {
           burst(fx, ev.x, ev.y, 7, ['#FFFFFF', '#67E8F9', '#38BDF8'], 80, 220, 2, 4.2, 60, 0, -30, 'tri');
-        } else if (ev.weapon === 1) {
+        } else if (ev.skill === Skill.Slash) {
           fx.rings.push({
             x: ev.x,
             y: ev.y,
@@ -490,19 +453,8 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
             width: 2,
           });
           burst(fx, ev.x, ev.y, 9, ['#E11D48', '#FBBF24', '#FFFBEB'], 65, 190, 2.4, 4.8, 90, 0, -40, 'tri');
-        } else {
-          fx.shakeMag = Math.max(fx.shakeMag, 6.8);
-          fx.rings.push({
-            x: ev.x,
-            y: ev.y,
-            radius: 8,
-            maxRadius: 54,
-            life: 0.26,
-            maxLife: 0.26,
-            color: '#F59E0B',
-            width: 3,
-          });
-          burst(fx, ev.x, ev.y, 14, ['#F59E0B', '#E7E5E4', '#84CC16', '#FEF08A'], 95, 280, 3, 6.5, 420, 0, -130, 'rect');
+        } else if (ev.skill === Skill.Swing) {
+          burst(fx, ev.x, ev.y, 12, ['#C4B5FD', '#FFFFFF'], 110, 260, 2, 4, 100, 0, -20, 'tri');
         }
         break;
 
@@ -569,7 +521,7 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
           x: ev.x,
           y: ev.y - 22,
           vy: -44,
-          text: '+1 MASK',
+          text: '+1 LIFE',
           color: '#A7F3D0',
           size: 13,
           life: 0.72,
@@ -833,8 +785,8 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
       case 'boss_defeat':
         fx.shakeMag = Math.max(fx.shakeMag, 18);
         fx.goldFlash = 0.52;
-        fx.bannerText = 'COLOSSUS DESTROYED';
-        fx.bannerSub = 'VAULT GOAL UNLOCKED →';
+        fx.bannerText = `${ev.name} DEFEATED`;
+        fx.bannerSub = curr.boss?.alive ? '1 / 2  ·  MOSS TITAN AHEAD →' : 'VAULT GOAL UNLOCKED →';
         fx.bannerColor = '#0D9488';
         fx.bannerLife = 1.85;
         fx.rings.push({
@@ -886,9 +838,10 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
         break;
 
       case 'checkpoint':
+        if (ev.room) clearFx(fx, curr);
         fx.tealFlash = Math.max(fx.tealFlash, 0.22);
-        fx.bannerText = `SECTOR 0${ev.sector}`;
-        fx.bannerSub = 'CHECKPOINT LOCKED';
+        fx.bannerText = ev.room ? `ROOM ${ev.sector}` : `SECTOR 0${ev.sector}`;
+        fx.bannerSub = ev.room ? '+500  ·  INFINITE LOOM' : 'CHECKPOINT LOCKED';
         fx.bannerColor = '#0D9488';
         fx.bannerLife = 1.45;
         fx.rings.push({
@@ -906,6 +859,8 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
 
       case 'clutch': {
         const m = ev.moment;
+        const silk = m.kind === 'SILK_COMBO';
+        const accent = silk ? SKILL_COLORS[Skill.Swing] : m.intensity >= 3 ? '#FF4D1A' : '#E59500';
         fx.goldFlash = Math.max(fx.goldFlash, m.intensity >= 3 ? 0.32 : 0.2);
         fx.rings.push({
           x: m.x,
@@ -914,7 +869,7 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
           maxRadius: m.intensity >= 3 ? 72 : 52,
           life: 0.38,
           maxLife: 0.38,
-          color: m.intensity >= 3 ? '#FF4D1A' : '#E59500',
+          color: accent,
           width: 2.6,
         });
         burst(
@@ -934,11 +889,11 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
         );
         fx.texts.push({
           x: m.x,
-          y: m.y - 26,
+          y: m.y - (silk ? 44 : 26),
           vy: -48,
           text: m.label,
           subtext: `${m.metric} · +${m.points}`,
-          color: m.intensity >= 3 ? '#FF4D1A' : '#B46900',
+          color: silk ? '#DDD6FE' : m.intensity >= 3 ? '#FF4D1A' : '#B46900',
           size: m.intensity >= 3 ? 14 : 12.5,
           life: 0.95,
           maxLife: 0.95,

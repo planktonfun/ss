@@ -12,7 +12,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { ReplayMarker } from '../game/replay';
+import { ReplayMarker, SSS_STEPS } from '../game/replay';
 import {
   ClutchMoment,
   INPUT_BIND,
@@ -21,17 +21,18 @@ import {
   INPUT_JUMP,
   INPUT_LEFT,
   INPUT_RIGHT,
-  INPUT_SLASH,
+  INPUT_USE,
   INPUT_UP,
-  INPUT_WEAPON_HAMMER,
-  INPUT_WEAPON_NEEDLE,
-  INPUT_WEAPON_WHIP,
+  SKILL_COLORS,
+  SKILL_NAMES,
+  skillFromInput,
 } from '../game/types';
 
 export const PLAYBACK_SPEEDS = [0.25, 0.5, 1, 2, 4] as const;
 export type PlaybackSpeed = (typeof PLAYBACK_SPEEDS)[number];
 
 interface ReplayDockProps {
+  lesson: boolean;
   label: string;
   tick: number;
   totalTicks: number;
@@ -63,16 +64,9 @@ function InputLamps({ mask }: { mask: number }) {
   const down = (mask & INPUT_DOWN) !== 0;
   const jump = (mask & INPUT_JUMP) !== 0;
   const dash = (mask & INPUT_DASH) !== 0;
-  const slash = (mask & INPUT_SLASH) !== 0;
+  const slash = (mask & INPUT_USE) !== 0;
   const bind = (mask & INPUT_BIND) !== 0;
-  const weapon =
-    (mask & INPUT_WEAPON_HAMMER) !== 0
-      ? 2
-      : (mask & INPUT_WEAPON_WHIP) !== 0
-        ? 1
-        : (mask & INPUT_WEAPON_NEEDLE) !== 0
-          ? 0
-          : -1;
+  const skill = skillFromInput(mask);
 
   const pill = (on: boolean, activeCls: string) =>
     `flex h-6 items-center justify-center rounded-[2px] border px-1.5 font-mono-tech text-[9px] font-bold transition-colors ${
@@ -90,16 +84,18 @@ function InputLamps({ mask }: { mask: number }) {
       <span className={pill(right, 'border-[#F4F2EA] bg-[#F4F2EA] text-[#0B140F]')}>►</span>
       <span className={`ml-0.5 ${pill(jump, 'border-emerald-400 bg-emerald-500 text-[#07140C]')}`}>JMP</span>
       <span className={pill(dash, 'border-[#D93848] bg-[#D93848] text-white')}>DSH</span>
-      <span className={pill(slash, 'border-[#F4F2EA] bg-[#F4F2EA] text-[#0B140F]')}>SLH</span>
-      <span className={pill(bind, 'border-teal-300 bg-teal-400 text-[#07140C]')}>BND</span>
-      <span className={`ml-0.5 ${pill(weapon === 0, 'border-emerald-300 bg-emerald-400 text-[#07140C]')}`}>NDL</span>
-      <span className={pill(weapon === 1, 'border-violet-300 bg-violet-400 text-[#160B2E]')}>WHP</span>
-      <span className={pill(weapon === 2, 'border-amber-300 bg-amber-400 text-[#2A1604]')}>HMR</span>
+      <span className={pill(slash, 'border-[#F4F2EA] bg-[#F4F2EA] text-[#0B140F]')}>USE</span>
+      <span className={pill(bind, 'border-teal-300 bg-teal-400 text-[#07140C]')}>HP</span>
+      <span className={`ml-0.5 ${pill(skill === 0, 'border-cyan-300 bg-cyan-400 text-[#07140C]')}`}>STB</span>
+      <span className={pill(skill === 1, 'border-amber-300 bg-amber-400 text-[#160B2E]')}>SLS</span>
+      <span className={pill(skill === 2, 'border-violet-300 bg-violet-400 text-[#2A1604]')}>SWG</span>
+      <span className={pill(skill === 3, 'border-green-300 bg-green-400 text-[#200B2E]')}>REG</span>
     </div>
   );
 }
 
 export const ReplayDock: React.FC<ReplayDockProps> = ({
+  lesson,
   label,
   tick,
   totalTicks,
@@ -124,10 +120,28 @@ export const ReplayDock: React.FC<ReplayDockProps> = ({
   onExit,
 }) => {
   const safeTotal = Math.max(1, totalTicks);
+  const practiceStep = SSS_STEPS.findIndex((step, i) =>
+    tick >= step.tick - 1 && tick < (SSS_STEPS[i + 1]?.tick ?? 126) - 1);
   const pct = Math.min(100, (tick / safeTotal) * 100);
 
   return (
     <div className="w-full max-w-[1040px] shrink-0 rounded-lg border border-[#E59500]/35 bg-[#20242C]/96 px-3 py-2 shadow-2xl backdrop-blur-md">
+      {lesson && (
+        <div className="mb-1.5 flex flex-wrap items-center gap-1 border-b border-white/10 pb-1.5 font-mono-tech text-[10.5px]">
+          {SSS_STEPS.map(({ tick: target, skill, hint }, i) => (
+            <button key={target} type="button" onClick={() => onSeek(target - 1)}
+              className="h-7 flex-1 whitespace-nowrap rounded border bg-black/20 px-1 font-bold hover:bg-white/10 sm:flex-none sm:px-2"
+              aria-pressed={i === practiceStep}
+              title={hint}
+              style={{ color: SKILL_COLORS[skill], borderColor: i === practiceStep ? SKILL_COLORS[skill] : '#ffffff20' }}>
+              {skill + 1} {SKILL_NAMES[skill]}{i === 3 ? ' +2' : ''}
+            </button>
+          ))}
+          <span className="mx-auto text-emerald-50/85 sm:ml-2">
+            {SSS_STEPS[practiceStep]?.hint ?? 'Choose a move, then Take Over to practice.'}
+          </span>
+        </div>
+      )}
       {/* Clutch Moments horizontal jump-strip (when tape contains clutch highlights) */}
       {clutchMoments.length > 0 && (
         <div className="mb-1.5 flex items-center gap-1.5 border-b border-white/8 pb-1.5">
@@ -313,7 +327,7 @@ export const ReplayDock: React.FC<ReplayDockProps> = ({
           <button
             type="button"
             onClick={onCopyToken}
-            title="Copy compressed TL5 replay token"
+            title="Copy compressed TL6 replay token"
             className="flex h-7 items-center gap-1 rounded border border-white/12 bg-[#0D1711] px-2 font-mono-tech text-[10px] font-semibold text-white/80 transition hover:border-white/30 hover:text-white active:scale-95"
           >
             {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}

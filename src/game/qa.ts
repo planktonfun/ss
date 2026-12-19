@@ -1,11 +1,14 @@
 import { computeBotInput } from './bot';
+import { SILK_Y } from './silk';
 import { COURSES, CourseId } from './courses';
 import { formatHexHash, fromFP, toFP } from './fixed';
 import {
   ReplayPlayer,
   ReplayTape,
   RunRecorder,
+  SSS_STEPS,
   buildBotTape,
+  buildSkillDemo,
   buildTapeFromInputs,
   decodeTapeToken,
   encodeInputsRLE,
@@ -13,10 +16,11 @@ import {
   verifyTape,
 } from './replay';
 import {
+  cloneState,
   createInitialState,
   deserializeState,
-  getWeaponHitbox,
-  getWeaponProfile,
+  getSkillHitbox,
+  getSkillProfile,
   hashState,
   isStyleHudVisible,
   serializeState,
@@ -24,17 +28,21 @@ import {
   styleRankFromGauge,
 } from './sim';
 import {
+  BIND_COST,
+  Skill,
+  SKILL_INPUTS,
   INPUT_BIND,
   INPUT_DASH,
   INPUT_DOWN,
   INPUT_JUMP,
   INPUT_LEFT,
   INPUT_RIGHT,
-  INPUT_SLASH,
+  INPUT_USE,
   INPUT_UP,
-  INPUT_WEAPON_HAMMER,
-  INPUT_WEAPON_NEEDLE,
-  INPUT_WEAPON_WHIP,
+  INPUT_SKILL_REGEN,
+  INPUT_SKILL_STAB,
+  INPUT_SKILL_SWING,
+  INPUT_SKILL_SLASH,
   SimState,
 } from './types';
 
@@ -67,7 +75,7 @@ export const QA_SPECS: QaTestSpec[] = [
     code: 'DET-01',
     name: 'Bit-Exact Replay & Clutch Parity',
     category: 'determinism',
-    description: 'Re-simulates seeded bot course run + TL5 RLE token and asserts zero CRC/clutch drift.',
+    description: 'Re-simulates seeded bot course run + TL6 RLE token and asserts zero CRC/clutch drift.',
     hasReplay: true,
   },
   {
@@ -131,7 +139,7 @@ export const QA_SPECS: QaTestSpec[] = [
     code: 'LVL-09',
     name: 'Multi-Course Replay Parity',
     category: 'determinism',
-    description: 'Re-simulates every new course across two seeds and verifies CRC, clutch events, and TL5 token round-trips.',
+    description: 'Re-simulates every new course across two seeds and verifies CRC, clutch events, and TL6 token round-trips.',
     hasReplay: true,
   },
   {
@@ -161,15 +169,15 @@ export const QA_SPECS: QaTestSpec[] = [
   {
     id: 'slk-13',
     code: 'SLK-13',
-    name: 'Needle Slash, Pogo & Silk Bind',
+    name: 'Needle Slash, Pogo & Silk Regen',
     category: 'physics',
-    description: 'Tests Silksong down-pogo off thorns, needle kill silk gain, and Bind mask heal.',
+    description: 'Tests Silksong down-pogo off thorns, needle kill silk gain, and a Regen mask heal.',
     hasReplay: true,
   },
   {
     id: 'style-14',
     code: 'STYLE-14',
-    name: 'DMC Style Rank & Weapon Variety',
+    name: 'DMC Style Rank & Skill Variety',
     category: 'clutch',
     description: 'Verifies D→SSS gauge gains, stale-move decay, swap variety, and 2-rank damage drop.',
     hasReplay: true,
@@ -191,11 +199,11 @@ export const QA_SPECS: QaTestSpec[] = [
     hasReplay: true,
   },
   {
-    id: 'wpn-17',
-    code: 'WPN-17',
-    name: 'Distinct Weapon Hitboxes & Roles',
+    id: 'skl-17',
+    code: 'SKL-17',
+    name: 'Needle + Silk SSS Combo',
     category: 'physics',
-    description: 'Asserts distinct windup/duration/hitbox/damage/knockback profiles for Needle, Whip & Hammer.',
+    description: 'Checks four skills, a charged hit, a real heal and one uninterrupted SSS combo.',
     hasReplay: true,
   },
   {
@@ -203,7 +211,31 @@ export const QA_SPECS: QaTestSpec[] = [
     code: 'HUD-18',
     name: 'No Whiff-Farm & Idle HUD Decay',
     category: 'determinism',
-    description: 'Confirms air-swings/weapon-swaps grant 0 Style, and idle decay zeroes meter + hides Style HUD.',
+    description: 'Confirms air-swings/skill-swaps grant 0 Style, and idle decay zeroes meter + hides Style HUD.',
+    hasReplay: true,
+  },
+  {
+    id: 'slk-19',
+    code: 'SLK-19',
+    name: 'Silk Swing & Release',
+    category: 'physics',
+    description: 'Checks a fixed offscreen pivot, return arc, recasts, release momentum, hits and replay seeking.',
+    hasReplay: true,
+  },
+  {
+    id: 'boss-20',
+    code: 'BOSS-20',
+    name: 'Twin Vaults',
+    category: 'physics',
+    description: 'Checks both arena locks and replays both boss defeats in sequence.',
+    hasReplay: true,
+  },
+  {
+    id: 'lvl-21',
+    code: 'LVL-21',
+    name: 'Infinite Loom',
+    category: 'determinism',
+    description: 'Checks randomized layouts, resources across gates and replay seeking between rooms.',
     hasReplay: true,
   },
 ];
@@ -227,6 +259,11 @@ export function checkIntegerInvariants(s: SimState): boolean {
     !Number.isInteger(p.vx) ||
     !Number.isInteger(p.vy) ||
     !Number.isInteger(p.silk) ||
+    !Number.isInteger(p.chargedTicks) ||
+    !SKILL_INPUTS[p.skill] ||
+    (p.silkLine && (p.skill !== Skill.Swing || !Number.isInteger(p.silkLine.x) ||
+      !Number.isInteger(p.silkLine.length) || !Number.isInteger(p.silkLine.castTick))) ||
+    s.drones.some(d => !Number.isInteger(d.markTicks)) ||
     !Number.isInteger(p.hp) ||
     !Number.isInteger(p.slashWindupTicks) ||
     !Number.isInteger(p.slashTicks) ||
@@ -739,7 +776,7 @@ function runLvl09(): QaTestResult {
     expectedHash: sample ? formatHexHash(sample.finalHash) : undefined,
     actualHash: sample ? formatHexHash(sample.finalHash) : undefined,
     summary: passed
-      ? `${totalChecked}/${totalChecked} seeded courses, CRC checkpoints, clutches & TL5 tokens bit-exact`
+      ? `${totalChecked}/${totalChecked} seeded courses, CRC checkpoints, clutches & TL6 tokens bit-exact`
       : 'Course replay drift detected',
     details,
     tape: sample,
@@ -861,8 +898,14 @@ export function runSingleQaTest(id: string, lastTape: ReplayTape | null): QaTest
       return runStyle15();
     case 'style-16':
       return runStyle16();
-    case 'wpn-17':
-      return runWpn17();
+    case 'skl-17':
+      return runSkills17();
+    case 'slk-19':
+      return runSilkSwing();
+    case 'boss-20':
+      return runTwinVaults();
+    case 'lvl-21':
+      return runInfiniteLoom();
     case 'hud-18':
       return runHud18();
     default:
@@ -910,14 +953,27 @@ function runStyle16(): QaTestResult {
   const seed = 4821;
   const tape = buildBotTape(seed, 3200, 'QA · TRIAL SSS', 'qa', 10);
   const st = createInitialState(seed, 10);
+  const silkClips = tape.clutchMoments.filter(c => c.kind === 'SILK_COMBO');
+  let swings = 0;
+  let singleBonus = false;
   for (let i = 0; i < tape.inputs.length; i++) {
+    // Replay the opening juggle with a second target in the same swing.
+    if (st.tick + 1 === silkClips[0]?.tick) {
+      const pair = deserializeState(serializeState(st));
+      pair.drones.push({ ...pair.drones[0], id: -1 });
+      const events = stepSimulationInPlace(pair, tape.inputs[i]);
+      singleBonus = events.filter(e => e.type === 'enemy_hit' && e.attackKind === 'silk_swing').length === 2 &&
+        events.filter(e => e.type === 'clutch' && e.moment.kind === 'SILK_COMBO').length === 1;
+    }
     stepSimulationInPlace(st, tape.inputs[i], false);
+    if (st.player.silkLine?.castTick === st.tick) swings++;
   }
   const check = verifyTape(tape);
   const rankLabels = ['D', 'C', 'B', 'A', 'S', 'SS', 'SSS'];
   const passed =
     check.passed &&
     tape.victory &&
+    swings >= 2 && singleBonus && silkClips.every(c => c.points >= 300) &&
     st.peakStyleRank >= 6 &&
     st.peakStyleComboHits >= 18 &&
     tape.finalTick <= 2400;
@@ -933,6 +989,7 @@ function runStyle16(): QaTestResult {
       : `Failed (peak ${st.peakStyleRank}, hits ${st.peakStyleComboHits}, clear=${tape.victory})`,
     details: [
       `Peak Style: ${rankLabels[st.peakStyleRank]} at ${st.peakStyleComboHits} combo hits · full-clear ${tape.victory ? `YES (${tape.finalTick}T · sc ${tape.score.toLocaleString()})` : 'NO'}`,
+      `Swings ${swings} · Silk combos ${silkClips.length} · one bonus for two targets ${singleBonus}`,
       `Warden KO + route completion · replay CRC: ${check.passed ? 'MATCH' : 'DRIFT'}`,
     ],
     tape,
@@ -972,11 +1029,11 @@ function runStyle14(): QaTestResult {
   staleProbe.drones[0].vx = 0;
 
   const varSeq = [
-    INPUT_RIGHT | INPUT_SLASH,
-    INPUT_RIGHT | INPUT_WEAPON_WHIP | INPUT_SLASH,
-    INPUT_RIGHT | INPUT_WEAPON_HAMMER | INPUT_SLASH,
-    INPUT_UP | INPUT_WEAPON_NEEDLE | INPUT_SLASH,
-    INPUT_RIGHT | INPUT_WEAPON_WHIP | INPUT_SLASH,
+    INPUT_RIGHT | INPUT_USE,
+    INPUT_RIGHT | INPUT_SKILL_SLASH | INPUT_USE,
+    INPUT_RIGHT | INPUT_SKILL_STAB | INPUT_USE,
+    INPUT_UP | INPUT_SKILL_SLASH | INPUT_USE,
+    INPUT_RIGHT | INPUT_SKILL_STAB | INPUT_USE,
   ];
   for (let hitIdx = 0; hitIdx < 5; hitIdx++) {
     varProbe.drones[0].x = varProbe.player.x + varProbe.player.w + toFP(14);
@@ -1001,7 +1058,7 @@ function runStyle14(): QaTestResult {
     staleProbe.drones[0].vx = 0;
     staleProbe.drones[0].vy = 0;
     staleProbe.drones[0].launchTicks = 0;
-    stepSimulationInPlace(staleProbe, INPUT_RIGHT | INPUT_SLASH, false);
+    stepSimulationInPlace(staleProbe, INPUT_RIGHT | INPUT_USE, false);
     for (let w = 0; w < 29; w++) {
       staleProbe.drones[0].vx = 0;
       stepSimulationInPlace(staleProbe, 0, false);
@@ -1057,7 +1114,7 @@ function runStyle14(): QaTestResult {
       ? `5-hit variety ${variedGauge} vs stale ${staleGain} · drop ${rankBeforeDamage}→${rankAfterDamage} · 0-decay OK`
       : `Failed (var=${variedGauge}, stale=${staleGain}, drop=${rankBeforeDamage}->${rankAfterDamage}, decay=${decayed})`,
     details: [
-      `5-hit variety chain (Needle/Whip/Hammer/Up): ${variedGauge} pts (rank ${varProbe.styleRank})`,
+      `5-hit variety chain (Stab/Slash/Up): ${variedGauge} pts (rank ${varProbe.styleRank})`,
       `5-hit stale repeated Needle chain: ${staleGain} pts (variety > 2× stale: ${variedGauge > staleGain * 2 ? 'PASS' : 'FAIL'})`,
       `Damage rank drop: ${rankBeforeDamage} → ${rankAfterDamage} & combo reset (${dropOk ? 'PASS' : 'FAIL'})`,
       `Idle expiry: gauge 900 → ${decayState.styleGauge}, hits → ${decayState.styleComboHits}, HUD visible=${isStyleHudVisible(decayState)}`,
@@ -1066,118 +1123,85 @@ function runStyle14(): QaTestResult {
   };
 }
 
-function runWpn17(): QaTestResult {
+function runSkills17(): QaTestResult {
   const spec = QA_SPECS[16];
   const t0 = performance.now();
+  const tape = buildSkillDemo();
+  const check = verifyTape(tape);
+  const state = createInitialState(tape.seed, tape.scenario);
+  const p = state.player;
+  const stab = getSkillProfile(Skill.Stab, 0);
+  const slash = getSkillProfile(Skill.Slash, 0);
+  const [, , width, height] = getSkillHitbox(p);
+  const distinct = width === toFP(stab.boxW) && height === toFP(stab.boxH) &&
+    stab.cooldown < slash.cooldown && stab.damage < slash.damage && stab.boxH < slash.boxH &&
+    getSkillProfile(Skill.Regen, 0).damage === 0;
 
-  const pNeedle = getWeaponProfile(0, 0);
-  const pWhip = getWeaponProfile(1, 0);
-  const pHammer = getWeaponProfile(2, 0);
-
-  const dummy = createInitialState(1717, 9);
-  dummy.player.weapon = 0;
-  const [, , nw, nh] = getWeaponHitbox(dummy.player);
-  dummy.player.weapon = 1;
-  const [, , ww, wh] = getWeaponHitbox(dummy.player);
-  dummy.player.weapon = 2;
-  const [, , hw, hh] = getWeaponHitbox(dummy.player);
-
-  const distinctProfiles =
-    pNeedle.windupTicks === 0 &&
-    pWhip.windupTicks === 1 &&
-    pHammer.windupTicks === 4 &&
-    pNeedle.cooldown < pWhip.cooldown &&
-    pWhip.cooldown < pHammer.cooldown &&
-    pNeedle.damage < pWhip.damage &&
-    pWhip.damage < pHammer.damage &&
-    pNeedle.poise < pWhip.poise &&
-    pWhip.poise < pHammer.poise &&
-    nw !== ww &&
-    ww !== hw &&
-    nh < wh &&
-    wh < hh;
-
-  const testStrike = (weapon: 0 | 1 | 2) => {
-    const s = createInitialState(1718, 9);
-    const d = s.drones[0];
-    d.hp = 20;
-    d.maxHp = 20;
-    d.poise = 200;
-    d.maxPoise = 200;
-    d.minX = 0;
-    d.maxX = toFP(900);
-    d.vx = 0;
-    d.x = s.player.x + s.player.w + toFP(36);
-    d.y = s.player.y + s.player.h - d.h;
-    s.player.weapon = weapon;
-
-    const startX = d.x;
-    let hitTick = -1;
-    let vxOnHit = 0;
-    let sawHammerImpact = false;
-    for (let t = 0; t < 16; t++) {
-      const evs = stepSimulationInPlace(s, t === 0 ? INPUT_RIGHT | INPUT_SLASH : 0, true);
-      for (const ev of evs) {
-        if (ev.type === 'hammer_impact') sawHammerImpact = true;
-        if (ev.type === 'enemy_hit' && hitTick === -1) {
-          hitTick = s.tick;
-          vxOnHit = d.vx;
-        }
+  // Full health and insufficient silk must both leave the spool untouched.
+  const blocked = (missingHp: number, silk: number) => {
+    const test = createInitialState(1719, 0);
+    const player = test.player;
+    player.hp -= missingHp;
+    player.silk = silk;
+    stepSimulationInPlace(test, INPUT_USE | INPUT_SKILL_REGEN, false);
+    return !player.bindTicks && player.silk === silk && player.hp === player.maxHp - missingHp;
+  };
+  const gated = blocked(0, BIND_COST) && blocked(1, BIND_COST - 1);
+  const links = new Set<string>();
+  let marked = false;
+  let chargedHit = false;
+  let healed = false;
+  let uninterrupted = true;
+  let started = false;
+  for (const mask of tape.inputs) {
+    const { hp, silk } = p;
+    const hits = state.styleComboHits;
+    const events = stepSimulationInPlace(state, mask, true);
+    if (started && state.styleComboHits < hits) uninterrupted = false;
+    for (const ev of events) {
+      if (ev.type === 'skill_link') links.add(ev.label);
+      if (ev.type === 'enemy_hit' && ev.skill === Skill.Stab) {
+        if (!started) marked = p.silk > silk && state.drones.some(d => d.markTicks > 0);
+        started = true;
+        if (ev.damage === stab.damage + 2 && p.chargedTicks === 0) chargedHit = true;
+      }
+      if (ev.type === 'bind_heal') {
+        healed = p.skill === Skill.Regen && p.hp === hp + 1 && p.silk === silk - BIND_COST &&
+          hits > 0 && state.styleComboHits === hits;
       }
     }
-    return {
-      hitTick,
-      dmg: 20 - d.hp,
-      vx: vxOnHit,
-      dx: d.x - startX,
-      vy: d.vy,
-      launched: d.launchTicks > 0 || d.y < d.floorY - d.h,
-      sawHammerImpact,
-    };
-  };
-
-  const rNeedle = testStrike(0);
-  const rWhip = testStrike(1);
-  const rHammer = testStrike(2);
-
-  const liveBehaviorOk =
-    rNeedle.hitTick === 1 &&
-    rNeedle.dmg === 1 &&
-    rNeedle.vx > 0 &&
-    !rNeedle.launched &&
-    rWhip.hitTick === 2 &&
-    rWhip.dmg === 2 &&
-    rWhip.vx < 0 &&
-    rHammer.hitTick === 5 &&
-    rHammer.dmg === 4 &&
-    rHammer.launched &&
-    rHammer.sawHammerImpact;
-
-  const showState = createInitialState(1719, 10);
-  const showInputs: number[] = [];
-  for (let i = 0; i < 210; i++) {
-    const m = computeBotInput(showState);
-    showInputs.push(m);
-    stepSimulationInPlace(showState, m, false);
   }
-  const tape = buildTapeFromInputs(1719, 10, showInputs, 'QA · WPN-17 ARSENAL', 'qa');
-  const check = verifyTape(tape);
-  const passed = distinctProfiles && liveBehaviorOk && check.passed;
-
+  // Replay each lesson from its actual Take Over point with only Use and
+  // the chosen skill. In particular, the charged return should track the launch.
+  const replay = new ReplayPlayer(tape);
+  const outcomes = ['MARK', 'LAUNCH', 'AIR COMBO', 'SILK STRIKE', 'COMBO SAVED'];
+  let practiceTicks = 0;
+  const practice = SSS_STEPS.every(({ tick, skill }, i) => {
+    replay.seek(tick - 1);
+    const branch = cloneState(replay.currState);
+    for (let t = 0; t < 24; t++) {
+      const mask = t === 0 ? INPUT_USE | SKILL_INPUTS[skill] : skill === Skill.Swing ? INPUT_USE : 0;
+      const events = stepSimulationInPlace(branch, mask, true);
+      practiceTicks++;
+      if (i === 0 && branch.drones.some(d => d.markTicks > 0)) return true;
+      if (events.some(e => e.type === 'skill_link' && e.label === outcomes[i])) return true;
+    }
+    return false;
+  });
+  const passed = distinct && gated && marked && chargedHit && healed && links.size === 4 &&
+    uninterrupted && state.styleRank === 6 && state.styleComboHits === 16 && practice && check.passed;
   return {
     ...spec,
     status: passed ? 'pass' : 'fail',
     durationMs: performance.now() - t0,
-    ticksRun: showInputs.length * 2 + 48,
+    ticksRun: tape.finalTick * 3 + 2 + practiceTicks,
     expectedHash: formatHexHash(tape.finalHash),
     actualHash: formatHexHash(check.actualHash),
-    summary: passed
-      ? `Needle 1d/T1 pierce · Whip 2d/T2 pull (${rWhip.vx}) · Hammer 4d/T5 launch`
-      : `Failed (profiles=${distinctProfiles}, live=${liveBehaviorOk})`,
+    summary: passed ? 'All four skills · ' + state.styleComboHits + ' hits · SSS' : 'Skill chain regression',
     details: [
-      `Needle: ${fromFP(nw)}×${fromFP(nh)}px · windup 0T · hit @ T=${rNeedle.hitTick} · vx=${rNeedle.vx} (pierce)`,
-      `Thread-Whip: ${fromFP(ww)}×${fromFP(wh)}px · windup 1T · hit @ T=${rWhip.hitTick} · vx=${rWhip.vx} (inward pull)`,
-      `Bone-Hammer: ${fromFP(hw)}×${fromFP(hh)}px · windup 4T · hit @ T=${rHammer.hitTick} · launch=${rHammer.launched}`,
+      'Linked moves · ' + [...links].join(' → '),
+      `Practice steps ${practice} · distinct profiles ${distinct} · marked ${marked} · charged ${chargedHit}`,
+      `Regen gated ${gated} · healed ${healed} · unbroken ${uninterrupted} · rank ${state.styleRank}`,
     ],
     tape,
   };
@@ -1191,12 +1215,12 @@ function runHud18(): QaTestResult {
   const inputs: number[] = [];
 
   let whiffViolations = 0;
-  const swapCycle = [INPUT_WEAPON_WHIP, INPUT_WEAPON_HAMMER, INPUT_WEAPON_NEEDLE];
+  const swapCycle = [INPUT_SKILL_SLASH, INPUT_SKILL_REGEN, INPUT_SKILL_STAB];
   if (isStyleHudVisible(state)) whiffViolations += 1;
 
   for (let i = 0; i < 70; i++) {
     const wBit = swapCycle[i % 3];
-    const slashBit = i % 2 === 0 ? INPUT_SLASH : 0;
+    const slashBit = i % 2 === 0 ? INPUT_USE : 0;
     const mask = INPUT_LEFT | wBit | slashBit;
     inputs.push(mask);
     stepSimulationInPlace(state, mask, false);
@@ -1226,8 +1250,8 @@ function runHud18(): QaTestResult {
       p.slashTicks === 0 &&
       p.slashWindupTicks === 0
     ) {
-      const nextW = p.weapon === 0 ? INPUT_WEAPON_WHIP : INPUT_WEAPON_HAMMER;
-      mask = INPUT_RIGHT | nextW | INPUT_SLASH;
+      const nextW = p.skill === Skill.Stab ? INPUT_SKILL_SLASH : INPUT_SKILL_STAB;
+      mask = INPUT_RIGHT | nextW | INPUT_USE;
     } else if (d.alive && dist < toFP(18)) {
       mask = 0;
     }
@@ -1275,7 +1299,7 @@ function runHud18(): QaTestResult {
       ? `70T air-whiff/swap = 0 style · hit = ${peakGaugeOnHit} pts (HUD ON) · idle → 0 (HUD OFF)`
       : `Failed (whiffViol=${whiffViolations}, bonusClr=${bonusClearedOnWhiffExpiry}, shown=${hudShownOnHit}, idleClr=${idleCleared})`,
     details: [
-      `70T weapon-swap + empty-air slash spam: ${whiffViolations === 0 ? '0 hits / 0 gauge / HUD hidden' : `${whiffViolations} violations`}`,
+      `70T skill-swap + empty-air slash spam: ${whiffViolations === 0 ? '0 hits / 0 gauge / HUD hidden' : `${whiffViolations} violations`}`,
       `Unconfirmed swap-cancel bonus expiry: ${bonusClearedOnWhiffExpiry ? 'CLEARED TO 0' : 'LEAKED'}`,
       `Confirmed swap-hit activation: peak ${peakGaugeOnHit} pts · HUD visible=${hudShownOnHit}`,
       `Post-combat idle decay: gauge=${state.styleGauge}, hits=${state.styleComboHits}, HUD visible=${isStyleHudVisible(state)}`,
@@ -1330,14 +1354,14 @@ function runSlk13(): QaTestResult {
       p.x <= toFP(354) &&
       spikeTop - footY <= toFP(34)
     ) {
-      mask |= INPUT_DOWN | INPUT_SLASH;
+      mask |= INPUT_DOWN | INPUT_USE;
       didPogo = true;
     } else if (
       state.drones[0].alive &&
       state.drones[0].x - (p.x + p.w) <= toFP(44) &&
       p.slashCooldown === 0
     ) {
-      mask |= INPUT_SLASH;
+      mask |= INPUT_USE;
     } else if (didJump && !didPogo && p.vy < 0 && footY > toFP(354)) {
       // Short hop just above thorns so we descend onto them for a clean Silksong pogo!
       mask |= INPUT_JUMP;
@@ -1368,12 +1392,12 @@ function runSlk13(): QaTestResult {
     expectedHash: formatHexHash(tape.finalHash),
     actualHash: formatHexHash(check.actualHash),
     summary: passed
-      ? `Thorn Pogo ×${state.pogos} · Needle kill + Silk Bind (3→4 Masks)`
+      ? `Thorn Pogo ×${state.pogos} · Needle kill + Silk Regen (3→4 Masks)`
       : `Failed (pogos=${state.pogos}, needle=${sawNeedleKill}, binds=${state.bindsUsed}, hp=${state.player.hp})`,
     details: [
       `Diagonal Down-Slash pogo count: ${state.pogos} (NEEDLE_POGO clutch: ${hasPogoClutch ? 'YES' : 'NO'})`,
       `Needle bug kill: ${sawNeedleKill ? 'PASS (+2 Silk)' : 'MISS'}`,
-      `Silk Bind heal: ${state.bindsUsed}× (HP 3 → ${state.player.hp}/${state.player.maxHp}, silk ${state.player.silk})`,
+      `Silk Regen heal: ${state.bindsUsed}× (HP 3 → ${state.player.hp}/${state.player.maxHp}, silk ${state.player.silk})`,
     ],
     tape,
   };
@@ -1390,7 +1414,7 @@ function runBoss12(): QaTestResult {
   stepSimulationInPlace(lockProbe, 0, false);
   const goalStayedLocked = lockProbe.victory === 0 && lockProbe.boss !== null && lockProbe.boss.alive;
 
-  // 2) Execute full start-to-finish Boss level run & verify phases, defeat, goal unlock, integers & TL5 token
+  // 2) Execute full start-to-finish Boss level run & verify phases, defeat, goal unlock, integers & TL6 token
   const tape = buildBotTape(4821, 3200, 'QA · COLOSSUS CLEAR', 'qa', 8);
   const st = createInitialState(4821, 8);
   let intOk = true;
@@ -1440,8 +1464,161 @@ function runBoss12(): QaTestResult {
       `Goal seal while boss alive: ${goalStayedLocked ? 'LOCKED' : 'LEAKED'}`,
       `Phase transitions observed: P1 → ${sawPhase2 ? 'P2' : '×'} → ${sawPhase3 ? 'P3' : '×'} → ${sawDefeat ? `KO @ T=${defeatTick}` : '×'}`,
       `Full course clear: ${tape.victory ? `YES (${tape.finalTick}T · score ${tape.score.toLocaleString()})` : 'NO'}`,
-      `Q24.8 boss invariants: ${intOk ? 'PASS' : 'FAIL'} · TL5 token CRC: ${decoded.hashMatched ? 'MATCH' : 'DRIFT'}`,
+      `Q24.8 boss invariants: ${intOk ? 'PASS' : 'FAIL'} · TL6 token CRC: ${decoded.hashMatched ? 'MATCH' : 'DRIFT'}`,
     ],
+    tape,
+  };
+}
+
+function runSilkSwing(): QaTestResult {
+  const spec = QA_SPECS[18];
+  const t0 = performance.now();
+  const seed = 4821;
+  const s = createInitialState(seed, 0);
+  const p = s.player;
+  const inputs: number[] = [];
+  const anchors = new Set<number>();
+  let released = false;
+  let valid = true;
+  let snapshot = '';
+  for (let i = 0; i < 126; i++) {
+    // The third cast is held through the apex, above the knots' usable range.
+    const held = i % 42 < 30;
+    const mask = INPUT_RIGHT | (held ? INPUT_USE : 0) | (i === 0 ? INPUT_SKILL_SWING : 0);
+    inputs.push(mask);
+    stepSimulationInPlace(s, mask, false);
+    if (p.silkLine) anchors.add(p.silkLine.x);
+    if (i === 24) snapshot = serializeState(s);
+    if (i === 30) released = !p.silkLine && p.vx > toFP(6) && p.vy < 0;
+    valid &&= checkIntegerInvariants(s) && !p.grounded && (held || !p.silkLine);
+  }
+  const tape = buildTapeFromInputs(seed, 0, inputs, 'QA · SILK SWING', 'qa');
+  const decoded = decodeTapeToken(encodeTapeToken(tape));
+  const replay = new ReplayPlayer(decoded.tape);
+  replay.seek(inputs.length);
+  replay.seek(25);
+  const mid = deserializeState(snapshot);
+  const matched = decoded.hashMatched && tape.finalHash === hashState(s) &&
+    !!mid.player.silkLine && hashState(replay.currState) === hashState(mid);
+  stepSimulationInPlace(mid, INPUT_SKILL_STAB, false);
+  const swapped = !mid.player.silkLine && mid.player.skill === Skill.Stab && mid.player.slashTicks === 0 && mid.player.chargedTicks > 0;
+  stepSimulationInPlace(replay.currState, INPUT_USE | INPUT_DASH, false);
+  const dashed = !replay.currState.player.silkLine && replay.currState.player.dashTicks > 0;
+
+  const combat = createInitialState(seed, 10);
+  let hits = 0;
+  for (let i = 0; i < 24; i++) {
+    const mask = INPUT_RIGHT | INPUT_USE | (i === 0 ? INPUT_SKILL_SWING : 0);
+    for (const ev of stepSimulationInPlace(combat, mask)) {
+      if (ev.type === 'enemy_hit' && ev.attackKind === 'silk_swing' && ev.damage === 2) hits++;
+    }
+  }
+  // Hold through a full reversal. Once reeled in, the player should trace
+  // a circle around one offscreen point, including on the return journey.
+  const arc = createInitialState(seed, 0);
+  const actor = arc.player;
+  const held = INPUT_RIGHT | INPUT_USE;
+  stepSimulationInPlace(arc, held | INPUT_SKILL_SWING, false);
+  const pivot = actor.silkLine;
+  let fixedArc = SILK_Y < 0 && pivot !== null;
+  let swungRight = false;
+  let returned = false;
+  for (let tick = 2; tick <= 145; tick++) {
+    stepSimulationInPlace(arc, held, false);
+    if (!pivot || actor.silkLine?.x !== pivot.x || actor.y < 0) {
+      fixedArc = false;
+      break;
+    }
+    if (tick < 36) continue;
+    const dx = actor.x + (actor.w >> 1) - pivot.x;
+    const dy = actor.y + (actor.h >> 1) - SILK_Y;
+    fixedArc &&= Math.abs(Math.hypot(dx, dy) - pivot.length) < toFP(1);
+    if (dx > toFP(100)) swungRight = true;
+    if (swungRight && dx < 0) returned = true;
+  }
+  const crossed = anchors.size === 3 && p.x > toFP(900) && s.hitsTaken === 0;
+  const cleanOpener = hits === 1 && !combat.clutches.some(c => c.kind === 'SILK_COMBO');
+  const passed = valid && fixedArc && returned && crossed && released && matched && dashed && swapped && cleanOpener;
+  return {
+    ...spec,
+    status: passed ? 'pass' : 'fail',
+    durationMs: performance.now() - t0,
+    ticksRun: inputs.length + 26 + arc.tick,
+    summary: passed ? '3 swings · airborne launch · strike & seek verified' : 'Silk swing regression',
+    details: [
+      `Fixed offscreen pivot ${fixedArc} · return arc ${returned}`,
+      `Anchors ${anchors.size}/3 · crossed gap ${crossed} · integer airborne motion ${valid}`,
+      `Release ${released} · dash cancel ${dashed} · swap cancel ${swapped}`,
+      `Opening swing hits once without a combo bonus ${cleanOpener} · replay token and mid-swing seek ${matched}`,
+    ],
+    tape,
+  };
+}
+
+function runTwinVaults(): QaTestResult {
+  const spec = QA_SPECS[19];
+  const t0 = performance.now();
+  const tape = buildBotTape(4821, 3200, 'QA · TWIN VAULTS', 'qa', 11);
+  const state = createInitialState(tape.seed, 11);
+  const defeats: string[] = [];
+  let locked = true;
+  for (const input of tape.inputs) {
+    for (const event of stepSimulationInPlace(state, input)) {
+      if (event.type !== 'boss_defeat') continue;
+      defeats.push(event.name);
+      if (defeats.length === 1) {
+        locked &&= !!state.boss?.alive && !state.boss.warden && !state.victory;
+        const shortcut = cloneState(state);
+        shortcut.hitstopTicks = 0;
+        shortcut.player.x = shortcut.goal.x;
+        shortcut.player.y = shortcut.goal.y;
+        stepSimulationInPlace(shortcut, 0);
+        locked &&= !shortcut.victory;
+      }
+    }
+    if (state.boss?.warden && state.player.x > state.boss.arenaMaxX + toFP(60)) locked = false;
+  }
+  const passed = locked && tape.victory && defeats.join('/') === 'SPORE WARDEN/MOSS TITAN' &&
+    tape.clutchMoments.filter(c => c.kind === 'BOSS_SLAY').length === 2 && verifyTape(tape).passed;
+  return {
+    ...spec, status: passed ? 'pass' : 'fail', durationMs: performance.now() - t0,
+    ticksRun: tape.finalTick * 3,
+    summary: passed ? 'Two bosses defeated · shrine unlocked' : 'Twin Vaults progression failed',
+    details: [`Defeats: ${defeats.join(' → ')} · gates held ${locked} · clear ${tape.victory}`],
+    tape,
+  };
+}
+
+function runInfiniteLoom(): QaTestResult {
+  const spec = QA_SPECS[20];
+  const t0 = performance.now();
+  const tape = buildBotTape(4821, 2100, 'QA · INFINITE LOOM', 'qa', 12);
+  const state = createInitialState(tape.seed, 12);
+  const varied = JSON.stringify(state.platforms) !== JSON.stringify(createInitialState(7331, 12).platforms);
+  let carried = true;
+  const gates: number[] = [];
+  for (const input of tape.inputs) {
+    const { sector, score, player } = state;
+    stepSimulationInPlace(state, input, false);
+    if (state.sector === sector) continue;
+    gates.push(state.tick);
+    carried &&= state.sector === sector + 1 && state.score >= score + 500 &&
+      state.player.hp === player.hp && state.player.silk === player.silk &&
+      state.player.skill === player.skill && state.player.silkLine === null;
+  }
+  const decoded = decodeTapeToken(encodeTapeToken(tape));
+  const replay = new ReplayPlayer(decoded.tape);
+  replay.seek(tape.finalTick);
+  replay.seek(gates[0] ?? 0);
+  const sought = replay.currState.sector === 2;
+  replay.seek(tape.finalTick);
+  const passed = varied && carried && sought && gates.length >= 3 && !tape.victory &&
+    decoded.hashMatched && hashState(replay.currState) === tape.finalHash;
+  return {
+    ...spec, status: passed ? 'pass' : 'fail', durationMs: performance.now() - t0,
+    ticksRun: tape.finalTick * 3,
+    summary: passed ? `${gates.length} gates crossed · replay verified` : 'Infinite Loom progression failed',
+    details: [`Distinct layouts ${varied} · resources carried ${carried} · gate ticks ${gates.join(', ')}`],
     tape,
   };
 }

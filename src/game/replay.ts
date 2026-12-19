@@ -1,4 +1,4 @@
-import { computeBotInput } from './bot';
+import { computeBotInput, computeRouteInput } from './bot';
 import { formatShortHash } from './fixed';
 import {
   cloneState,
@@ -9,13 +9,21 @@ import {
 import {
   ClutchMoment,
   INPUT_MASK_ALL,
+  INPUT_RIGHT,
+  INPUT_SKILL_REGEN,
+  INPUT_SKILL_STAB,
+  INPUT_SKILL_SWING,
+  INPUT_USE,
   SIM_VERSION,
+  Skill,
   ScenarioId,
   SimEvent,
   SimState,
 } from './types';
 
 export const CHECKPOINT_INTERVAL = 60;
+// Bound work for imported tokens independently of playable run duration.
+export const LOOM_IMPORT_TICKS = 60 * 60 * 60;
 
 export type ReplayMarkerKind = 'clutch' | 'kill' | 'boss' | 'hit' | 'checkpoint' | 'victory';
 
@@ -25,7 +33,7 @@ export interface ReplayMarker {
   label?: string;
 }
 
-export type TapeSource = 'player' | 'bot' | 'qa' | 'import';
+export type TapeSource = 'player' | 'bot' | 'qa' | 'import' | 'lesson';
 
 export interface ReplayTape {
   version: number;
@@ -56,7 +64,7 @@ function extractMarkers(tick: number, events: SimEvent[], out: ReplayMarker[]): 
     } else if (ev.type === 'player_hit') {
       out.push({ tick, kind: 'hit', label: 'DAMAGE' });
     } else if (ev.type === 'checkpoint') {
-      out.push({ tick, kind: 'checkpoint', label: `SECTOR ${ev.sector}` });
+      out.push({ tick, kind: 'checkpoint', label: `${ev.room ? 'ROOM' : 'SECTOR'} ${ev.sector}` });
     } else if (ev.type === 'boss_hit' || ev.type === 'boss_defeat') {
       out.push({
         tick,
@@ -173,6 +181,37 @@ export function buildBotTape(
   return recorder.finalize(state, label, source);
 }
 
+// Each practice point pauses one tick before the input, so Take Over
+// gives the player control of that move with all earlier hits intact.
+export const SSS_STEPS = [
+  { tick: 61, skill: Skill.Stab, hint: 'Stab to mark the enemy and earn Silk.' },
+  { tick: 65, skill: Skill.Slash, hint: 'Slash the marked enemy to launch it.' },
+  { tick: 70, skill: Skill.Swing, hint: 'Hold Swing to hit the enemy in the air.' },
+  { tick: 88, skill: Skill.Stab, hint: 'Switch to Stab mid-swing for +2 damage.' },
+  { tick: 107, skill: Skill.Regen, hint: 'Spend 4 Silk to heal and extend the chain.' },
+] as const;
+
+// A playable lesson on LV06. Every step uses normal controls, including the
+// opening contact that leaves one mask missing for the midair heal.
+export function buildSkillDemo(): ReplayTape {
+  const [, , swing, strike, regen] = SSS_STEPS;
+  const state = createInitialState(4821, 10);
+  const recorder = new RunRecorder(state.seed, state.scenario, state);
+  for (let tick = 1; tick <= 481; tick++) {
+    let mask = computeRouteInput(state);
+    if (tick <= 19) mask = INPUT_RIGHT;
+    else if (tick < 57) mask = 0;
+    // After the controller lands Stab → Slash, hold through Swing → Stab.
+    else if (tick >= swing.tick && tick < strike.tick) {
+      mask = INPUT_RIGHT | INPUT_USE | (tick === swing.tick ? INPUT_SKILL_SWING : 0);
+    } else if (tick === strike.tick) mask = INPUT_SKILL_STAB | INPUT_USE;
+    else if (tick === regen.tick) mask = INPUT_SKILL_REGEN | INPUT_USE;
+    const events = stepSimulationInPlace(state, mask, true);
+    recorder.recordTick(mask, state, events);
+  }
+  return recorder.finalize(state, 'SSS · NEEDLE + SILK', 'lesson');
+}
+
 export function verifyTape(tape: ReplayTape): {
   passed: boolean;
   clutchParity: boolean;
@@ -267,6 +306,14 @@ export class ReplayPlayer {
     this.validateCurrentTick();
   }
 
+  // Keep long runs from accumulating thousands of world snapshots.
+  private cacheKeyframe(): void {
+    const interval = CHECKPOINT_INTERVAL * Math.max(1, Math.ceil(this.tape.finalTick / (240 * CHECKPOINT_INTERVAL)));
+    if (this.cursor % interval === 0 && !this.keyframes.has(this.cursor)) {
+      this.keyframes.set(this.cursor, cloneState(this.currState));
+    }
+  }
+
   private validateCurrentTick(): void {
     const h = hashState(this.currState);
     this.lastCheckedHash = h;
@@ -293,6 +340,7 @@ export class ReplayPlayer {
   }
 
   getActiveClutch(windowBefore = 10, windowAfter = 24): ClutchMoment | null {
+    if (this.tape.source === 'lesson') return null;
     const list = this.tape.clutchMoments;
     for (let i = list.length - 1; i >= 0; i--) {
       const c = list[i];
@@ -312,9 +360,7 @@ export class ReplayPlayer {
     const mask = this.tape.inputs[this.cursor];
     const events = stepSimulationInPlace(this.currState, mask, collectEvents);
     this.cursor += 1;
-    if (this.cursor % CHECKPOINT_INTERVAL === 0 && !this.keyframes.has(this.cursor)) {
-      this.keyframes.set(this.cursor, cloneState(this.currState));
-    }
+    this.cacheKeyframe();
     this.validateCurrentTick();
     return events;
   }
@@ -343,9 +389,7 @@ export class ReplayPlayer {
       }
       stepSimulationInPlace(this.currState, this.tape.inputs[this.cursor], false);
       this.cursor += 1;
-      if (this.cursor % CHECKPOINT_INTERVAL === 0 && !this.keyframes.has(this.cursor)) {
-        this.keyframes.set(this.cursor, cloneState(this.currState));
-      }
+      this.cacheKeyframe();
       this.validateCurrentTick();
     }
     if (clamped === 0) {
@@ -391,7 +435,7 @@ export function decodeInputsRLE(encoded: string, maxFrames = 36000): number[] {
   const bin = atob(padded + '='.repeat(padLen));
   const out: number[] = [];
   let i = 0;
-  while (i + 1 < bin.length && out.length < maxFrames) {
+  while (i + 1 < bin.length) {
     const low = bin.charCodeAt(i++);
     const high = bin.charCodeAt(i++);
     const mask = (low | (high << 8)) & INPUT_MASK_ALL;
@@ -431,17 +475,17 @@ export function decodeTapeToken(
 } {
   const trimmed = token.trim();
   const parts = trimmed.split('.');
-  const tokenVersion = Number.parseInt(parts[0]?.replace('TL', '') ?? '', 10);
-  if (parts.length !== 5 || ![4, 5].includes(tokenVersion)) {
-    throw new Error(`Expected TL5.<seed>.<scenario>.<crc>.<payload>`);
+
+  if (parts.length !== 5 || parts[0] !== `TL${SIM_VERSION}`) {
+    throw new Error(`Expected TL${SIM_VERSION}.<seed>.<scenario>.<crc>.<payload>`);
   }
   const seed = Number.parseInt(parts[1], 10);
   const scenarioNum = Number.parseInt(parts[2], 10);
   const claimedHashHex = parts[3].toUpperCase();
   if (!Number.isFinite(seed) || seed < 0) throw new Error('Invalid seed');
-  if (![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].includes(scenarioNum)) throw new Error('Invalid scenario id');
+  if (![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].includes(scenarioNum)) throw new Error('Invalid scenario id');
   if (!/^[0-9A-F]{8}$/.test(claimedHashHex)) throw new Error('Invalid 32-bit CRC');
-  const inputs = decodeInputsRLE(parts[4]);
+  const inputs = decodeInputsRLE(parts[4], scenarioNum === 12 ? LOOM_IMPORT_TICKS : undefined);
   const tape = buildTapeFromInputs(seed, scenarioNum as ScenarioId, inputs, label, 'import');
   return {
     tape,

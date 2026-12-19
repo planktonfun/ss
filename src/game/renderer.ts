@@ -1,9 +1,12 @@
 import { getCourse, isCourseId } from './courses';
 import { formatShortHash, fromFP } from './fixed';
 import { FxState } from './fx';
-import { STYLE_THRESHOLDS, getWeaponHitbox, isStyleHudVisible } from './sim';
+import { SILK_Y, targetSilk } from './silk';
+import { STYLE_THRESHOLDS, getSkillHitbox, isStyleHudVisible } from './sim';
 import {
-  AttackKind,
+  Skill,
+  SKILL_COLORS,
+  BIND_CHANNEL_TICKS,
   BEZEL_BOTTOM,
   BEZEL_LEFT,
   BEZEL_RIGHT,
@@ -22,7 +25,8 @@ import {
   SlashDir,
   VIEW_H,
   VIEW_W,
-  WeaponId,
+  SKILL_NAMES,
+  SkillId,
 } from './types';
 
 export interface RenderOptions {
@@ -130,6 +134,9 @@ function drawMossParallax(
     ctx.fillRect(0, 0, INNER_W, INNER_H);
   } else if (scenario === 7) {
     ctx.fillStyle = 'rgba(34, 8, 14, 0.28)';
+    ctx.fillRect(0, 0, INNER_W, INNER_H);
+  } else if (scenario === 11 || scenario === 12) {
+    ctx.fillStyle = scenario === 11 ? 'rgba(103, 14, 54, 0.32)' : 'rgba(47, 23, 112, 0.36)';
     ctx.fillRect(0, 0, INNER_W, INNER_H);
   } else if (scenario === 8) {
     ctx.fillStyle = 'rgba(8, 20, 26, 0.22)';
@@ -846,6 +853,18 @@ function drawDrone(
     drawVectorArrow(ctx, x + w * 0.5, y + h * 0.5, fromFP(d.vx) * 12, 0, '#FB7185');
   }
 
+  // Stab leaves a cyan thread knot until Slash consumes the mark.
+  if (d.markTicks > 0) {
+    ctx.save();
+    ctx.translate(x + w / 2, y - 19);
+    ctx.rotate(Math.PI / 4);
+    ctx.fillStyle = '#09222C';
+    ctx.fillRect(-4, -4, 8, 8);
+    ctx.strokeStyle = SKILL_COLORS[Skill.Stab];
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(-3, -3, 6, 6);
+    ctx.restore();
+  }
   // Deterministic tiered HP + poise bar for armored moss-bugs
   if (d.hp < d.maxHp || d.staggerTicks > 0) {
     const barW = w + 8;
@@ -880,7 +899,7 @@ function drawBoss(
   const cx = x + w * 0.5;
   const cy = y + h * 0.5;
 
-  const phaseGlow = b.phase === 3 ? '#FB7185' : b.phase === 2 ? '#F59E0B' : '#4ADE80';
+  const phaseGlow = b.warden ? '#E9B5FF' : b.phase === 3 ? '#FB7185' : b.phase === 2 ? '#F59E0B' : '#4ADE80';
   const isStunned = b.action === 'stunned';
   const isWindup = b.action === 'charge_windup' || b.action === 'leap_windup';
   const shakeX = isWindup ? (tick % 2 === 0 ? 2.5 : -2.5) : 0;
@@ -962,7 +981,7 @@ function drawBoss(
   ctx.stroke();
 
   // Giant rounded Moss Titan carapace body
-  ctx.fillStyle = flash ? '#FFFFFF' : '#26332D';
+  ctx.fillStyle = flash ? '#FFFFFF' : b.warden ? '#49325D' : '#26332D';
   ctx.strokeStyle = '#080B09';
   ctx.lineWidth = 3;
   ctx.beginPath();
@@ -971,7 +990,27 @@ function drawBoss(
   ctx.stroke();
 
   // Lush moss crest & vulnerable pogo crown weakspot!
-  drawMossCap(ctx, x + 12, y + 6 + crouch, w - 24, b.id, false);
+  if (b.warden) {
+    // A crown of luminous spores distinguishes the ranged Warden from the Titan.
+    for (let i = -2; i <= 2; i++) {
+      const sx = cx + i * 10;
+      const sy = y - 16 + Math.abs(i) * 5 + crouch + Math.sin(tick * 0.08 + i) * 2;
+      ctx.strokeStyle = '#C084FC';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx + i * 6, y + 8 + crouch);
+      ctx.lineTo(sx, sy);
+      ctx.stroke();
+      ctx.fillStyle = '#F0ABFC';
+      ctx.strokeStyle = '#170E26';
+      ctx.beginPath();
+      ctx.arc(sx, sy, 5 - Math.abs(i) * 0.7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  } else {
+    drawMossCap(ctx, x + 12, y + 6 + crouch, w - 24, b.id, false);
+  }
   ctx.fillStyle = isStunned ? (tick % 6 < 3 ? '#FDE047' : '#A7F3D0') : phaseGlow;
   ctx.strokeStyle = '#080B09';
   ctx.lineWidth = 1.8;
@@ -1114,7 +1153,93 @@ function drawVectorArrow(
   ctx.restore();
 }
 
-function drawWeaponAttack(
+// The same woven knot marks the next attachment and the active pivot.
+function drawSilkKnot(ctx: CanvasRenderingContext2D, x: number, y: number, size: number): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(size, size);
+  ctx.strokeStyle = '#C4B5FD';
+  ctx.lineWidth = 1.6;
+  ctx.fillStyle = '#301C52';
+  for (let i = 0; i < 3; i++) {
+    ctx.rotate(Math.PI / 3);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 5, 11, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#FAF5FF';
+  ctx.beginPath();
+  ctx.arc(0, 0, 3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawSilkLine(ctx: CanvasRenderingContext2D, state: SimState, cx: number, cy: number): void {
+  const p = state.player;
+  const line = p.silkLine ?? targetSilk(state);
+  if (!line) return;
+  const x = fromFP(line.x);
+  const y = fromFP(SILK_Y);
+  const angle = Math.atan2(x - cx, cy - y);
+
+  if (p.silkLine) {
+    ctx.save();
+    // Reach up beside the mask. Keep the glove on the line as the cloak tilts.
+    const handX = cx + Math.sin(angle) * 14 + Math.cos(angle) * p.facing * 12;
+    const handY = cy - Math.cos(angle) * 14 + Math.sin(angle) * p.facing * 12;
+    ctx.strokeStyle = '#080A09';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(handX, handY);
+    ctx.stroke();
+    ctx.translate(x, y);
+    ctx.rotate(Math.atan2(handY - y, handX - x));
+    const len = Math.hypot(handX - x, handY - y);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(len, 0);
+    ctx.strokeStyle = '#301C52';
+    ctx.lineWidth = 3.8;
+    ctx.stroke();
+    ctx.strokeStyle = '#FAF5FF';
+    ctx.lineWidth = 1.7;
+    ctx.stroke();
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      for (let i = 0; i <= 60; i++) {
+        const t = i / 60;
+        ctx.lineTo(len * t, side * 3 * Math.sin(t * Math.PI) * Math.sin(t * 32 + state.tick * 0.26));
+      }
+      ctx.strokeStyle = '#C4B5FD';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#FFFFFF';
+    for (let i = 0; i < 3; i++) {
+      const t = ((state.tick + i * 12) % 36) / 36;
+      ctx.beginPath();
+      ctx.ellipse(len * (1 - t), 0, 6, 2, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+    drawSilkKnot(ctx, handX, handY, 0.43);
+  } else {
+    ctx.save();
+    ctx.setLineDash([2, 10]);
+    ctx.lineDashOffset = state.tick % 12;
+    ctx.strokeStyle = 'rgba(221,214,254,0.45)';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(x, y);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function drawSkillAttack(
   ctx: CanvasRenderingContext2D,
   cx: number,
   cy: number,
@@ -1123,15 +1248,36 @@ function drawWeaponAttack(
   windupTicks: number,
   activeTicks: number,
   maxActiveTicks: number,
-  weapon: WeaponId,
+  skill: SkillId,
   comboStep: number,
-  attackKind: AttackKind,
   tick: number
 ): void {
   ctx.save();
   ctx.translate(cx, cy);
 
-  if (weapon === 0) {
+  if (skill === Skill.Swing) {
+    // The two luminous arcs trace the cutting edge around the swinging player.
+    ctx.rotate(tick * 0.24 * facing);
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 2; i++) {
+      ctx.rotate(Math.PI);
+      ctx.beginPath();
+      ctx.arc(0, 0, 29, -2.4, 0);
+      ctx.strokeStyle = 'rgba(167,139,250,0.42)';
+      ctx.lineWidth = 5;
+      ctx.stroke();
+      ctx.strokeStyle = '#EDE9FE';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.ellipse(29, 0, 2, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+    return;
+  }
+  if (skill === Skill.Stab) {
     // ── NEEDLE: Narrow high-speed piercing thrust / lance (white + cyan trail) ──
     if (dir === 1) {
       ctx.rotate(-Math.PI / 2);
@@ -1202,201 +1348,41 @@ function drawWeaponAttack(
     return;
   }
 
-  if (weapon === 1) {
-    // ── THREAD-WHIP: Wide sweeping crescent & lingering crimson/gold silk ribbon ──
-    if (dir === 1) {
-      ctx.rotate(-Math.PI / 2);
-    } else if (dir === 2) {
-      ctx.rotate(facing > 0 ? Math.PI * 0.3 : Math.PI * 0.7);
-    } else if (facing < 0) {
-      ctx.scale(-1, 1);
-    }
-    if (comboStep % 2 === 1 && dir === 0) {
-      ctx.scale(1, -1);
-    }
-
-    if (windupTicks > 0) {
-      // Brief 1-tick silk coil gather behind shoulder
-      ctx.strokeStyle = '#FBBF24';
-      ctx.lineWidth = 2.4;
+  if (skill === Skill.Slash) {
+    ctx.scale(facing, comboStep % 2 && dir === 0 ? -1 : 1);
+    if (dir !== 0) ctx.rotate(dir === 1 ? -Math.PI / 2 : Math.PI / 2);
+    const progress = windupTicks ? 0 : 1 - activeTicks / Math.max(1, maxActiveTicks);
+    const angle = -1.1 + 2.2 * progress;
+    // A broad tapered cut follows the same Needle from high guard to low.
+    if (!windupTicks) {
       ctx.beginPath();
-      ctx.arc(-8, -4, 12, 0, Math.PI * 1.6);
-      ctx.stroke();
-      ctx.restore();
-      return;
-    }
-
-    const t = Math.max(0, Math.min(1, activeTicks / Math.max(1, maxActiveTicks)));
-    const sweepProg = 1 - t;
-    ctx.globalAlpha = Math.min(1, t * 1.35);
-
-    // Wide sweeping outer crimson silk ribbon
-    ctx.strokeStyle = 'rgba(225, 29, 72, 0.86)';
-    ctx.lineWidth = 7 * t + 2;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.arc(4, 0, 56, -1.24 + sweepProg * 0.22, 1.18);
-    ctx.stroke();
-
-    // Braided spun-gold inner filament arc
-    ctx.strokeStyle = '#FBBF24';
-    ctx.lineWidth = 3.5 * t + 1.2;
-    ctx.beginPath();
-    ctx.arc(2, 0, 50, -1.16, 1.24 - sweepProg * 0.18);
-    ctx.stroke();
-
-    // Luminous ivory gossamer thread + inward-curling hook tip (shows pull!)
-    const tipAng = -0.9 + sweepProg * 1.85;
-    const tipX = 4 + Math.cos(tipAng) * 58;
-    const tipY = Math.sin(tipAng) * 42;
-    ctx.strokeStyle = '#FFFBEB';
-    ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    ctx.moveTo(-8, -4);
-    ctx.bezierCurveTo(22, -34, 48, 28, tipX, tipY);
-    // Inward pull curl at whip tip
-    ctx.quadraticCurveTo(tipX - 10, tipY + 8, tipX - 16, tipY - 3);
-    ctx.stroke();
-
-    // Barbed gold silk bead at lash tip
-    ctx.fillStyle = '#FDE047';
-    ctx.strokeStyle = '#080B09';
-    ctx.lineWidth = 1.3;
-    ctx.beginPath();
-    ctx.arc(tipX, tipY, 3.8, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.restore();
-    return;
-  }
-
-  // ── BONE-HAMMER: Distinct overhead windup telegraph + heavy crushing slam ──
-  void attackKind;
-  if (facing < 0 && dir === 0) {
-    ctx.scale(-1, 1);
-  }
-
-  if (windupTicks > 0) {
-    // Overhead Windup Telegraph: giant bone maul hoisted high behind/above horns!
-    const charge = 1 - windupTicks / 4;
-    const tremble = (tick % 2 === 0 ? 1 : -1) * 1.8;
-    ctx.save();
-    ctx.translate(tremble, 0);
-
-    // Dashed amber ground-target impact brackets ahead of Weaver
-    if (dir === 0) {
-      ctx.strokeStyle = `rgba(245, 158, 11, ${0.45 + charge * 0.4})`;
-      ctx.lineWidth = 1.8;
-      ctx.setLineDash([4, 4]);
-      ctx.beginPath();
-      ctx.arc(28, 14, 16 - charge * 4, 0, Math.PI);
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
-
-    // Hoisted shaft + massive chitin-bone maul head overhead
-    const raiseAng = -2.15 - charge * 0.25;
-    ctx.rotate(raiseAng);
-    ctx.strokeStyle = '#080B09';
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(30, 0);
-    ctx.stroke();
-    ctx.strokeStyle = '#A8A29E';
-    ctx.lineWidth = 2.4;
-    ctx.stroke();
-
-    // Maul head glowing with amber kinetic charge
-    ctx.fillStyle = '#E7E5D8';
-    ctx.strokeStyle = '#080B09';
-    ctx.lineWidth = 2.2;
-    ctx.beginPath();
-    ctx.roundRect(22, -13, 18, 26, 4);
-    ctx.fill();
-    ctx.stroke();
-    ctx.strokeStyle = '#F59E0B';
-    ctx.lineWidth = 1.8;
-    ctx.strokeRect(20, -15, 22, 30);
-    ctx.restore();
-
-    ctx.restore();
-    return;
-  }
-
-  // Active Bone-Hammer Slam!
-  const t = Math.max(0, Math.min(1, activeTicks / Math.max(1, maxActiveTicks)));
-  ctx.save();
-  if (dir === 1) {
-    ctx.rotate(-Math.PI / 2);
-  } else if (dir === 2) {
-    ctx.rotate(Math.PI / 2);
-  }
-
-  // Heavy molten-amber & bone shockwave slam arc
-  ctx.globalAlpha = Math.min(1, t * 1.45);
-  ctx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
-  ctx.lineWidth = 10 * t + 3;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.arc(6, -2, 38, -1.25, 0.65);
-  ctx.stroke();
-
-  ctx.strokeStyle = '#FEF08A';
-  ctx.lineWidth = 4 * t + 1.5;
-  ctx.beginPath();
-  ctx.arc(8, -2, 42, -1.1, 0.6);
-  ctx.stroke();
-
-  // Swung heavy Bone-Hammer shaft & maul head at slam apex
-  const slamAng = 0.28 + (1 - t) * 0.14;
-  ctx.save();
-  ctx.rotate(slamAng);
-  ctx.strokeStyle = '#080B09';
-  ctx.lineWidth = 5.2;
-  ctx.beginPath();
-  ctx.moveTo(-4, -2);
-  ctx.lineTo(34, 0);
-  ctx.stroke();
-  ctx.strokeStyle = '#78716C';
-  ctx.lineWidth = 2.6;
-  ctx.stroke();
-
-  // Massive carved pale-bone maul block with moss band
-  ctx.fillStyle = '#E7E5D8';
-  ctx.strokeStyle = '#080B09';
-  ctx.lineWidth = 2.4;
-  ctx.beginPath();
-  ctx.roundRect(26, -15, 20, 30, 4);
-  ctx.fill();
-  ctx.stroke();
-
-  ctx.fillStyle = '#5EAE22';
-  ctx.fillRect(30, -14, 5, 28);
-  ctx.restore();
-
-  // Ground-shatter rock teeth & spore burst at impact zone
-  if (t > 0.35 && dir !== 1) {
-    ctx.fillStyle = '#D6D3D1';
-    ctx.strokeStyle = '#080B09';
-    ctx.lineWidth = 1.4;
-    for (const [ox, hSpike] of [
-      [28, 11],
-      [39, 15],
-      [49, 9],
-    ]) {
-      const sh = hSpike * t;
-      ctx.beginPath();
-      ctx.moveTo(ox - 4, 15);
-      ctx.lineTo(ox + 2, 15 - sh);
-      ctx.lineTo(ox + 5, 15);
-      ctx.closePath();
+      ctx.moveTo(11, -31);
+      ctx.bezierCurveTo(65, -34, 65, 24, 12, 32);
+      ctx.bezierCurveTo(49, 19, 45, -22, 11, -31);
+      ctx.fillStyle = 'rgba(251,191,36,0.68)';
       ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#FFF7DB';
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(9, 0, 44, -0.7, 0.55);
+      ctx.strokeStyle = '#FBBF24';
+      ctx.lineWidth = 1;
       ctx.stroke();
     }
+    ctx.rotate(angle);
+    ctx.beginPath();
+    ctx.moveTo(5, -2);
+    ctx.lineTo(52, 0);
+    ctx.lineTo(5, 2);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(5, 0, 3, 0, Math.PI * 2);
+    ctx.strokeStyle = '#FBBF24';
+    ctx.lineWidth = 2;
+    ctx.stroke();
   }
-  ctx.restore();
   ctx.restore();
 }
 
@@ -1499,6 +1485,8 @@ function drawPlayer(
   const binding = cp.bindTicks > 0;
   const blink = cp.invulnTicks > 0 && Math.floor(cp.invulnTicks / 4) % 2 === 0;
 
+  if (cp.skill === Skill.Swing) drawSilkLine(ctx, curr, cx, cy);
+
   // Flowing crimson ribbon thread behind cloak
   if (fx.scarf.length >= 2) {
     ctx.save();
@@ -1525,9 +1513,9 @@ function drawPlayer(
     ctx.restore();
   }
 
-  // Silksong Bind weaving silk cocoon rings
+  // Regen weaves silk cocoon rings
   if (binding) {
-    const prog = 1 - cp.bindTicks / 16;
+    const prog = 1 - cp.bindTicks / BIND_CHANNEL_TICKS;
     ctx.save();
     ctx.strokeStyle = '#FFFFFF';
     ctx.lineWidth = 2;
@@ -1544,9 +1532,11 @@ function drawPlayer(
   // Crimson Weaver (Hornet-inspired sprite!)
   ctx.save();
   ctx.translate(cx, y + h);
-  const tilt = dashing
-    ? cp.facing * 0.24
-    : Math.max(-0.14, Math.min(0.14, fromFP(cp.vx) * 0.024));
+  const tilt = cp.silkLine
+    ? Math.atan2(fromFP(cp.silkLine.x) - cx, cy - fromFP(SILK_Y)) * 0.5
+    : dashing
+      ? cp.facing * 0.24
+      : Math.max(-0.14, Math.min(0.14, fromFP(cp.vx) * 0.024));
   ctx.rotate(tilt);
   ctx.scale(fx.squashX * cp.facing, fx.squashY);
   if (blink) ctx.globalAlpha = 0.48;
@@ -1557,7 +1547,13 @@ function drawPlayer(
   ctx.lineWidth = 2.6;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  if (!cp.grounded && cp.onWall !== 0) {
+  if (cp.silkLine) {
+    ctx.moveTo(-2, -9);
+    ctx.lineTo(-7, -5);
+    ctx.lineTo(-10, -8);
+    ctx.moveTo(2, -9);
+    ctx.lineTo(6, -3);
+  } else if (!cp.grounded && cp.onWall !== 0) {
     ctx.moveTo(-2, -9);
     ctx.lineTo(-4, -1);
     ctx.moveTo(2, -9);
@@ -1570,75 +1566,33 @@ function drawPlayer(
   }
   ctx.stroke();
 
-  // Distinct held weapon silhouette when not mid-swing!
-  if (cp.slashWindupTicks === 0 && cp.slashTicks === 0) {
+  // The same threaded Needle stays in hand for all four skills.
+  if (!cp.silkLine && cp.slashWindupTicks === 0 && cp.slashTicks === 0) {
     ctx.save();
-    if (cp.weapon === 0) {
-      // Held Needle: sleek silver-cyan piercing rapier with ring pommel
-      ctx.strokeStyle = '#080A09';
-      ctx.lineWidth = 3.2;
-      ctx.beginPath();
-      ctx.moveTo(-13, -19);
-      ctx.lineTo(17, -8);
-      ctx.stroke();
-      ctx.strokeStyle = '#E0F2FE';
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.moveTo(-13, -19);
-      ctx.lineTo(17, -8);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(-14.5, -19.5, 2.5, 0, Math.PI * 2);
-      ctx.fillStyle = '#67E8F9';
-      ctx.fill();
-      ctx.strokeStyle = '#080A09';
-      ctx.lineWidth = 1;
-      ctx.stroke();
-    } else if (cp.weapon === 1) {
-      // Held Thread-Whip: gilded spool handle + trailing crimson/gold silk lash
-      const wave = Math.sin(curr.tick * 0.22) * 3;
-      ctx.strokeStyle = '#E11D48';
-      ctx.lineWidth = 2.6;
-      ctx.beginPath();
-      ctx.moveTo(6, -11);
-      ctx.bezierCurveTo(14, -4 + wave, -6, -2 - wave, -17, -9 + wave * 0.6);
-      ctx.stroke();
-      ctx.strokeStyle = '#FBBF24';
-      ctx.lineWidth = 1.3;
-      ctx.stroke();
-      ctx.fillStyle = '#F59E0B';
-      ctx.strokeStyle = '#080A09';
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.arc(6, -11, 3, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-    } else {
-      // Held Bone-Hammer: heavy carved pale-bone & moss maul slung across back
-      ctx.strokeStyle = '#080A09';
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.moveTo(6, -8);
-      ctx.lineTo(-14, -27);
-      ctx.stroke();
-      ctx.strokeStyle = '#A8A29E';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-
-      ctx.save();
-      ctx.translate(-13, -26);
-      ctx.rotate(-0.72);
-      ctx.fillStyle = '#E7E5D8';
-      ctx.strokeStyle = '#080A09';
-      ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      ctx.roundRect(-7, -9, 14, 18, 3);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#5EAE22';
-      ctx.fillRect(-2, -8, 4, 16);
-      ctx.restore();
+    if (cp.chargedTicks > 0) {
+      ctx.shadowBlur = 9;
+      ctx.shadowColor = SKILL_COLORS[Skill.Swing];
     }
+    // Held Needle: sleek silver-cyan piercing rapier with ring pommel
+    ctx.strokeStyle = '#080A09';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(-13, -19);
+    ctx.lineTo(17, -8);
+    ctx.stroke();
+    ctx.strokeStyle = '#E0F2FE';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-13, -19);
+    ctx.lineTo(17, -8);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(-14.5, -19.5, 2.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#67E8F9';
+    ctx.fill();
+    ctx.strokeStyle = '#080A09';
+    ctx.lineWidth = 1;
+    ctx.stroke();
     ctx.restore();
   }
 
@@ -1695,9 +1649,9 @@ function drawPlayer(
 
   ctx.restore();
 
-  // Distinct active weapon attack (Needle pierce, Whip ribbon sweep, or Hammer windup + slam)
+  // Active skill attack
   if (cp.slashWindupTicks > 0 || cp.slashTicks > 0) {
-    drawWeaponAttack(
+    drawSkillAttack(
       ctx,
       cx,
       cy,
@@ -1706,22 +1660,21 @@ function drawPlayer(
       cp.slashWindupTicks,
       cp.slashTicks,
       cp.slashMaxTicks,
-      cp.weapon,
+      cp.skill,
       cp.slashComboStep,
-      cp.slashAttackKind,
       curr.tick
     );
   }
 
-  // Optional physics vectors overlay (includes live weapon hitbox AABB!)
+  // Optional physics vectors overlay (includes live skill hitbox AABB!)
   if (showVectors) {
     ctx.save();
     ctx.strokeStyle = 'rgba(74, 222, 128, 0.85)';
     ctx.lineWidth = 1.2;
     ctx.strokeRect(x, y, w, h);
     if (cp.slashTicks > 0 && cp.slashWindupTicks === 0) {
-      const [hx, hy, hw, hh] = getWeaponHitbox(cp);
-      ctx.strokeStyle = cp.weapon === 0 ? '#38BDF8' : cp.weapon === 1 ? '#FBBF24' : '#F97316';
+      const [hx, hy, hw, hh] = getSkillHitbox(cp);
+      ctx.strokeStyle = SKILL_COLORS[cp.skill];
       ctx.lineWidth = 1.6;
       ctx.strokeRect(fromFP(hx), fromFP(hy), fromFP(hw), fromFP(hh));
     }
@@ -1795,48 +1748,22 @@ function drawSilksongHud(ctx: CanvasRenderingContext2D, state: SimState): void {
   ctx.fill();
   ctx.stroke();
 
-  // Active weapon emblem tucked right under the Silk Spool
-  if (p.weapon === 0) {
-    ctx.strokeStyle = '#67E8F9';
-    ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    ctx.moveTo(sx - 10, sy + 24);
-    ctx.lineTo(sx + 18, sy + 24);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(sx - 12, sy + 24, 2.5, 0, Math.PI * 2);
-    ctx.stroke();
-  } else if (p.weapon === 1) {
-    ctx.strokeStyle = '#FBBF24';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(sx - 12, sy + 25);
-    ctx.bezierCurveTo(sx - 4, sy + 19, sx + 4, sy + 29, sx + 16, sy + 22);
-    ctx.stroke();
-  } else {
-    ctx.strokeStyle = '#A8A29E';
-    ctx.lineWidth = 2.2;
-    ctx.beginPath();
-    ctx.moveTo(sx - 12, sy + 24);
-    ctx.lineTo(sx + 10, sy + 24);
-    ctx.stroke();
-    ctx.fillStyle = '#E7E5D8';
-    ctx.strokeStyle = '#080B09';
-    ctx.lineWidth = 1.2;
-    ctx.fillRect(sx + 8, sy + 19, 9, 10);
-    ctx.strokeRect(sx + 8, sy + 19, 9, 10);
-  }
-
-  ctx.font = '700 8px "JetBrains Mono", monospace';
   ctx.textAlign = 'left';
-  if (canBind) {
-    ctx.fillStyle = '#A7F3D0';
-    ctx.fillText('BIND READY [H]', sx + 24, sy + 27);
-  } else {
-    ctx.fillStyle = p.weapon === 0 ? '#67E8F9' : p.weapon === 1 ? '#FBBF24' : '#FDBA74';
-    const wName = p.weapon === 0 ? 'NEEDLE [1]' : p.weapon === 1 ? 'THREAD-WHIP [2]' : 'BONE-HAMMER [3]';
-    ctx.fillText(wName, sx + 24, sy + 27);
-  }
+  ctx.font = '700 11px "JetBrains Mono", monospace';
+  ctx.fillStyle = SKILL_COLORS[p.skill];
+  ctx.fillText(`${p.skill + 1}  ${SKILL_NAMES[p.skill]}`, sx - 8, sy + 32);
+  ctx.fillStyle = canBind ? '#A7F3D0' : '#F4F2EA';
+  ctx.fillText(`SILK ${p.silk}/${p.maxSilk}`, sx + 66, sy + 32);
+  ctx.fillStyle = SKILL_COLORS[p.bindTicks ? Skill.Regen : p.skill];
+  ctx.font = '700 10px "JetBrains Mono", monospace';
+  const hint = p.bindTicks ? 'REGENERATING…'
+    : p.skill === Skill.Swing ? (p.silkLine ? 'RELEASE TO LAUNCH'
+      : p.slashBufferTicks ? 'SEEKING ANCHOR…' : 'HOLD TO SWING')
+    : p.skill === Skill.Regen ? (p.hp === p.maxHp ? 'LIFE FULL'
+      : canBind ? '4 SILK  →  +1 LIFE' : 'NEED 4 SILK')
+    : p.chargedTicks ? 'CHARGED  +2 DMG'
+    : state.drones.some(d => d.alive && d.markTicks > 0) ? 'SLASH TO LAUNCH' : '';
+  if (hint) ctx.fillText(hint, sx - 8, sy + 48);
 
   // Horned Mask HP Shards strung along the silk thread
   for (let i = 0; i < p.maxHp; i++) {
@@ -1948,6 +1875,8 @@ export function renderPlatformer(
   fx: FxState,
   opts: RenderOptions
 ): void {
+  // Entity ids are local to a room. Never interpolate across a gate.
+  if (curr.scenario === 12 && prev.sector !== curr.sector) prev = curr;
   const alpha = curr.hitstopTicks > 0 ? 1 : opts.alpha;
 
   // Deep Moss Grotto dark frame
@@ -1987,17 +1916,19 @@ export function renderPlatformer(
   for (let i = 0; i < prev.drones.length; i++) prevDrones.set(prev.drones[i].id, prev.drones[i]);
 
   // Subtle world-space diegetic prompts during opening seconds of Moss Grotto
-  if (isCourseId(curr.scenario) && (opts.mode === 'playing' || opts.mode === 'start')) {
+  if (isCourseId(curr.scenario) && opts.mode === 'playing') {
     ctx.save();
     ctx.font = '700 10px "JetBrains Mono", monospace';
     ctx.fillStyle = 'rgba(220, 252, 231, 0.52)';
     ctx.textAlign = 'center';
-    if (curr.tick < 340) {
-      ctx.fillText('J / CLICK: NEEDLE SLASH', 268, 342);
+    if (curr.tick < 340 && curr.player.skill !== Skill.Swing) {
+      ctx.fillText('STAB → SLASH → SWING', 268, 342);
     }
-    if (curr.scenario === 0) {
-      ctx.fillText('DOWN + SLASH: POGO', 658, 294);
-    } else if (curr.scenario === 8 && curr.boss && curr.boss.alive) {
+    if (curr.scenario === 0 && curr.player.skill !== Skill.Swing) {
+      ctx.fillText('DOWN + NEEDLE · POGO', 658, 294);
+    } else if (curr.scenario === 11 && curr.boss?.warden) {
+      ctx.fillText('SLASH TO PARRY SPORES', 888, 190);
+    } else if ((curr.scenario === 8 || curr.scenario === 11) && curr.boss?.alive) {
       ctx.fillText('SLASH / POGO CROWN · LAUNCH CRATES (2×)', 2286, 174);
     }
     ctx.restore();
@@ -2013,6 +1944,14 @@ export function renderPlatformer(
     ctx.beginPath();
     ctx.moveTo(barrierX, 248);
     ctx.lineTo(barrierX, 424);
+    if (curr.scenario === 11 && curr.boss.warden) {
+      const exit = fromFP(curr.boss.arenaMaxX) + 60;
+      ctx.moveTo(exit, 0);
+      ctx.lineTo(exit, 424);
+      ctx.fillStyle = '#F0ABFC';
+      ctx.font = 'bold 10px monospace';
+      ctx.fillText('SEALED', exit - 44, 234);
+    }
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.restore();
@@ -2066,7 +2005,7 @@ export function renderPlatformer(
       ctx.font = '700 9px "JetBrains Mono", monospace';
       ctx.fillStyle = locked ? '#FDA4AF' : '#A7F3D0';
       ctx.textAlign = 'center';
-      ctx.fillText(locked ? 'SEALED' : 'SHRINE', gx + gw * 0.5, gy - 8);
+      ctx.fillText(locked ? 'SEALED' : curr.scenario === 12 ? `ROOM ${curr.sector + 1} →` : 'SHRINE', gx + gw * 0.5, gy - 8);
       ctx.restore();
     }
   }
@@ -2217,7 +2156,7 @@ export function renderPlatformer(
 
   // Moss Titan Boss & Projectiles
   if (curr.boss && curr.boss.alive) {
-    drawBoss(ctx, curr.boss, prev.boss, alpha, curr.tick, opts.showVectors);
+    drawBoss(ctx, curr.boss, prev.boss?.id === curr.boss.id ? prev.boss : null, alpha, curr.tick, opts.showVectors);
   }
   if (curr.bossProjectiles.length > 0) {
     const prevProjs = new Map<number, BossProjectile>();
@@ -2343,6 +2282,8 @@ export function renderPlatformer(
     ctx.fillStyle = 'rgba(220, 252, 231, 0.55)';
     const tag = !isCourseId(curr.scenario)
       ? `QA 0${curr.scenario}`
+      : curr.scenario === 12
+        ? `∞  ROOM ${curr.sector} · SEED ${curr.seed}`
       : opts.isAutopilot
         ? `DEMO · ${getCourse(curr.scenario).name.toUpperCase()}`
         : `${getCourse(curr.scenario).number} ${getCourse(curr.scenario).name.toUpperCase()} · S0${curr.sector}`;
@@ -2376,7 +2317,7 @@ export function renderPlatformer(
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
     ctx.fillStyle = '#F4F2EA';
-    ctx.fillText(`◆ ${b.name}`, bx + 12, by + 12);
+    ctx.fillText(`◆ ${curr.scenario === 11 ? (b.warden ? '1/2 · ' : '2/2 · ') : ''}${b.name}`, bx + 12, by + 12);
 
     ctx.font = '700 9px "JetBrains Mono", monospace';
     ctx.textAlign = 'right';

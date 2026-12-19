@@ -49,6 +49,7 @@ import {
   GROUND_ACCEL_FP,
   GROUND_FRICTION_FP,
   GROUND_TURN_ACCEL_FP,
+  HitMethod,
   INPUT_BIND,
   INPUT_DASH,
   INPUT_DOWN,
@@ -56,11 +57,9 @@ import {
   INPUT_LEFT,
   INPUT_MASK_ALL,
   INPUT_RIGHT,
-  INPUT_SLASH,
+  INPUT_USE,
   INPUT_UP,
-  INPUT_WEAPON_HAMMER,
-  INPUT_WEAPON_NEEDLE,
-  INPUT_WEAPON_WHIP,
+  skillFromInput,
   INVULN_AFTER_HIT_TICKS,
   JUMP_BUFFER_TICKS,
   JUMP_CUT_DEN,
@@ -87,14 +86,19 @@ import {
   SimState,
   SlashDir,
   WALL_COYOTE_TICKS,
-  WeaponId,
+  Skill,
+  SkillId,
   WALL_JUMP_LOCK_TICKS,
   WALL_JUMP_VX_FP,
   WALL_JUMP_VY_FP,
   WALL_SLIDE_SPEED_FP,
 } from './types';
 
-export { createInitialState } from './level';
+import { silkPathClear, swingSilk, targetSilk } from './silk';
+
+import { createInitialState, createTitan } from './level';
+
+export { createInitialState };
 
 export function heatToMultiplier(heat: number): number {
   if (heat >= 24) return 10;
@@ -133,8 +137,8 @@ export function isStyleHudVisible(state: SimState): boolean {
   );
 }
 
-export interface WeaponAttackProfile {
-  weapon: WeaponId;
+export interface SkillAttackProfile {
+  skill: SkillId;
   attackKind: AttackKind;
   windupTicks: number;
   activeTicks: number;
@@ -146,17 +150,25 @@ export interface WeaponAttackProfile {
   poise: number;
   style: number;
   hitstop: number;
-  knockbackMode: 'pierce' | 'pull' | 'launch';
+  knockbackMode: 'pierce' | 'launch';
 }
 
-export function getWeaponProfile(weapon: WeaponId, dir: SlashDir): WeaponAttackProfile {
-  if (weapon === 1) {
+export function getSkillProfile(skill: SkillId, dir: SlashDir): SkillAttackProfile {
+  if (skill === Skill.Swing) {
+    return {
+      skill, attackKind: 'silk_swing', windupTicks: 0,
+      activeTicks: 36, totalTicks: 36, cooldown: 16,
+      boxW: 60, boxH: 60, damage: 2, poise: 36,
+      style: 108, hitstop: 2, knockbackMode: 'pierce',
+    };
+  }
+  if (skill === Skill.Slash) {
     const attackKind: AttackKind =
-      dir === 1 ? 'whip_up' : dir === 2 ? 'whip_pogo' : 'whip_sweep';
+      dir === 1 ? 'slash_up' : dir === 2 ? 'slash_pogo' : 'slash_sweep';
     const boxW = dir === 0 ? 74 : dir === 1 ? 68 : 60;
     const boxH = dir === 2 ? 40 : 44;
     return {
-      weapon: 1,
+      skill,
       attackKind,
       windupTicks: 1,
       activeTicks: 11,
@@ -168,30 +180,14 @@ export function getWeaponProfile(weapon: WeaponId, dir: SlashDir): WeaponAttackP
       poise: 38,
       style: 114,
       hitstop: 3,
-      knockbackMode: 'pull',
+      knockbackMode: 'pierce',
     };
   }
-  if (weapon === 2) {
-    const attackKind: AttackKind =
-      dir === 1 ? 'hammer_up' : dir === 2 ? 'hammer_dive' : 'hammer_slam';
-    const windupTicks = dir === 2 ? 2 : 4;
-    const activeTicks = 9;
-    const boxW = dir === 0 ? 50 : dir === 1 ? 52 : 48;
-    const boxH = dir === 0 ? 52 : dir === 1 ? 50 : 46;
+  if (skill === Skill.Regen) {
     return {
-      weapon: 2,
-      attackKind,
-      windupTicks,
-      activeTicks,
-      totalTicks: windupTicks + activeTicks,
-      cooldown: 28,
-      boxW,
-      boxH,
-      damage: 4,
-      poise: 88,
-      style: 158,
-      hitstop: 7,
-      knockbackMode: 'launch',
+      skill, attackKind: 'regen', windupTicks: BIND_CHANNEL_TICKS,
+      activeTicks: 0, totalTicks: BIND_CHANNEL_TICKS, cooldown: 0,
+      boxW: 0, boxH: 0, damage: 0, poise: 0, style: 0, hitstop: 0, knockbackMode: 'pierce',
     };
   }
   const attackKind: AttackKind =
@@ -199,7 +195,7 @@ export function getWeaponProfile(weapon: WeaponId, dir: SlashDir): WeaponAttackP
   const boxW = dir === 0 ? 54 : dir === 1 ? 22 : 36;
   const boxH = dir === 0 ? 16 : dir === 1 ? 48 : 38;
   return {
-    weapon: 0,
+    skill,
     attackKind,
     windupTicks: 0,
     activeTicks: 6,
@@ -220,15 +216,14 @@ export function attackKindCode(kind: AttackKind): number {
     case 'needle_thrust': return 1;
     case 'needle_up': return 2;
     case 'needle_pogo': return 3;
-    case 'whip_sweep': return 4;
-    case 'whip_up': return 5;
-    case 'whip_pogo': return 6;
-    case 'hammer_slam': return 7;
-    case 'hammer_up': return 8;
-    case 'hammer_dive': return 9;
+    case 'slash_sweep': return 4;
+    case 'slash_up': return 5;
+    case 'slash_pogo': return 6;
+    case 'regen': return 7;
     case 'dash_strike': return 10;
     case 'stomp': return 11;
     case 'crate_crush': return 12;
+    case 'silk_swing': return 13;
   }
 }
 
@@ -236,7 +231,7 @@ function addConfirmedStyle(
   state: SimState,
   baseGain: number,
   attackKey: number,
-  weapon: WeaponId,
+  skill: SkillId,
   events: SimEvent[],
   collectEvents: boolean,
   x = state.player.x + (state.player.w >> 1),
@@ -247,18 +242,18 @@ function addConfirmedStyle(
   let gain = baseGain;
 
   if (countHit) {
-    const differentWeapon = state.styleLastWeapon !== weapon;
+    const differentSkill = state.styleLastSkill !== skill;
     const differentAttack = state.styleLastAttack !== attackKey;
     const recentRepeat =
       state.styleHistory[0] === attackKey || state.styleHistory[1] === attackKey;
 
-    if (differentWeapon || differentAttack) {
+    if (differentSkill || differentAttack) {
       state.styleSameCount = 0;
     } else {
       state.styleSameCount += 1;
     }
 
-    if (differentWeapon && state.styleComboHits > 0) gain += 56;
+    if (differentSkill && state.styleComboHits > 0) gain += 56;
     if (differentAttack && state.styleComboHits > 0) gain += 34;
     if (!recentRepeat && state.styleComboHits >= 2) gain += 22;
 
@@ -269,13 +264,13 @@ function addConfirmedStyle(
 
     gain += Math.min(state.styleComboHits, 25) * 4;
 
-    if (!differentWeapon && !differentAttack) {
+    if (!differentSkill && !differentAttack) {
       if (state.styleSameCount >= 4) gain = Math.trunc((gain * 12) / 100);
       else if (state.styleSameCount === 3) gain = Math.trunc((gain * 28) / 100);
       else if (state.styleSameCount === 2) gain = Math.trunc((gain * 55) / 100);
     }
 
-    state.styleLastWeapon = weapon;
+    state.styleLastSkill = skill;
     state.styleLastAttack = attackKey;
     state.styleHistory = [attackKey, state.styleHistory[0], state.styleHistory[1]];
     state.styleComboHits += 1;
@@ -307,6 +302,26 @@ function addConfirmedStyle(
   return gain;
 }
 
+function consumeCharge(p: PlayerState): boolean {
+  if (p.chargedTicks <= 0 || (p.skill !== Skill.Stab && p.skill !== Skill.Slash)) return false;
+  p.chargedTicks = 0;
+  return true;
+}
+
+function rewardLink(
+  state: SimState,
+  label: Extract<SimEvent, { type: 'skill_link' }>['label'],
+  bonus: number,
+  x: number,
+  y: number,
+  events: SimEvent[],
+  collectEvents: boolean
+): void {
+  // Bonus to the confirmed hit, never an artificial extra hit.
+  addConfirmedStyle(state, bonus, 0, state.player.skill, events, collectEvents, x, y, false);
+  if (collectEvents) events.push({ type: 'skill_link', label, x: fromFP(x), y: fromFP(y) });
+}
+
 function dropStyleRankOnDamage(state: SimState): void {
   const current = styleRankFromGauge(state.styleGauge);
   const targetRank = Math.max(0, current - 2);
@@ -326,8 +341,22 @@ function dropStyleRankOnDamage(state: SimState): void {
   }
 }
 
-function attackKeyForSlash(dir: SlashDir, weapon: WeaponId): number {
-  return dir * 8 + weapon;
+function attackKeyForSlash(dir: SlashDir, skill: SkillId): number {
+  return dir * 8 + skill;
+}
+
+// Pay once when a swing connects after another attack. A second target
+// on the same cast cannot qualify, even when the first strike started a chain.
+function rewardSwingCombo(
+  state: SimState, x: number, y: number, events: SimEvent[], collectEvents: boolean
+): boolean {
+  const line = state.player.silkLine;
+  if (!line?.comboReady || !state.styleComboHits || !state.comboActiveTicks) return false;
+  state.player.silkLine = { ...line, comboReady: false };
+  // Rapid links can fall inside the cooldown for a near miss or a KO.
+  recordClutch(state, 'SILK_COMBO', 'SILK COMBO', `${state.styleComboHits + 1} hits`,
+    300, 3, events, collectEvents, x, y, true);
+  return true;
 }
 
 function damageDroneEnemy(
@@ -335,8 +364,8 @@ function damageDroneEnemy(
   d: import('./types').Drone,
   damage: number,
   poiseDamage: number,
-  knockbackMode: 'pierce' | 'pull' | 'launch',
-  weapon: WeaponId,
+  knockbackMode: 'pierce' | 'launch',
+  skill: SkillId,
   comboStep: number,
   attackKind: AttackKind,
   attackKey: number,
@@ -355,20 +384,12 @@ function damageDroneEnemy(
   d.hp = Math.max(0, d.hp - damage);
   d.hitFlashTicks = 12;
   d.poise = Math.max(0, d.poise - poiseDamage);
-  d.staggerTicks = Math.max(d.staggerTicks, 28 + weapon * 10);
+  d.staggerTicks = Math.max(d.staggerTicks, skill === Skill.Stab ? 32 : 42);
 
   if (knockbackMode === 'launch') {
     d.launchTicks = 44;
     d.vy = -1380;
     d.vx = dirFromPlayer * 180;
-  } else if (knockbackMode === 'pull') {
-    const sweetSpotX = pCx + dirFromPlayer * toFP(24);
-    const pullDelta = sweetSpotX - dCx;
-    d.vx = clampInt(Math.trunc(pullDelta / 3), -480, 480);
-    if (d.launchTicks > 0 || d.y < d.floorY - d.h) {
-      d.launchTicks = Math.max(d.launchTicks, 24);
-      d.vy = Math.min(d.vy, -380);
-    }
   } else {
     d.vx = dirFromPlayer * 130;
     if (d.launchTicks > 0 || d.y < d.floorY - d.h) {
@@ -378,13 +399,14 @@ function damageDroneEnemy(
 
   const hitX = x ?? dCx;
   const hitY = y ?? d.y + (d.h >> 1);
-  const profile = getWeaponProfile(weapon, 0);
+  const silkCombo = attackKind === 'silk_swing' && rewardSwingCombo(state, hitX, hitY, events, collectEvents);
+  const baseStyle = attackKind === 'crate_crush' ? 158 : attackKind === 'stomp' ? 100 : getSkillProfile(skill, 0).style;
   const juggleBonus = wasAirborneOrJuggled ? 34 : 0;
   const styleGain = addConfirmedStyle(
     state,
-    profile.style + damage * 14 + juggleBonus,
+    baseStyle + damage * 14 + juggleBonus,
     attackKey,
-    weapon,
+    skill,
     events,
     collectEvents,
     hitX,
@@ -400,7 +422,7 @@ function damageDroneEnemy(
       damage,
       killed: d.hp <= 0,
       style: styleGain,
-      weapon,
+      skill,
       comboStep,
       attackKind,
       attack: attackKey,
@@ -416,14 +438,14 @@ function damageDroneEnemy(
     if (collectEvents) {
       events.push({ type: 'poise_break', x: fromFP(hitX), y: fromFP(hitY) });
     }
-    addConfirmedStyle(state, 115, attackKey + 100, weapon, events, collectEvents, hitX, hitY, false);
+    addConfirmedStyle(state, 115, attackKey + 100, skill, events, collectEvents, hitX, hitY, false);
   }
 
   if (d.hp <= 0) {
     d.alive = false;
     if (d.respawnMax > 0) d.respawnIn = 85;
     state.kills += 1;
-    state.hitstopTicks = Math.max(state.hitstopTicks, weapon === 2 ? 7 : 4);
+    state.hitstopTicks = Math.max(state.hitstopTicks, attackKind === 'crate_crush' ? 7 : 4);
     const pts = awardScore(state, 180 + damage * 45);
     grantSilk(state.player, 2);
     if (collectEvents) {
@@ -431,14 +453,17 @@ function damageDroneEnemy(
         type: 'drone_kill',
         x: fromFP(d.x + (d.w >> 1)),
         y: fromFP(d.y + (d.h >> 1)),
-        method: weapon === 2 ? 'crate' : weapon === 1 ? 'dash' : 'needle',
+        method: attackKind === 'crate_crush' ? 'crate' : attackKind === 'dash_strike' ? 'dash'
+          : attackKind === 'stomp' ? 'stomp' : attackKind === 'silk_swing' ? 'silk' : 'needle',
         points: pts,
       });
     }
-    recordClutch(
+    if (!silkCombo) recordClutch(
       state,
-      'CRATE_KO',
-      weapon === 2 ? 'HAMMER BREAK' : weapon === 1 ? 'WHIP SWEEP' : 'NEEDLE STRIKE',
+      attackKind === 'crate_crush' ? 'CRATE_KO' : 'SKILL_KO',
+      attackKind === 'crate_crush' ? 'CRATE KO' : attackKind === 'silk_swing' ? 'SILK SWING'
+        : attackKind === 'stomp' ? 'STOMP' : attackKind === 'dash_strike' ? 'DASH STRIKE'
+        : skill === Skill.Slash ? 'NEEDLE SLASH' : 'NEEDLE STAB',
       `${d.maxHp} HP shell`,
       150 + damage * 35,
       damage >= 3 ? 3 : 2,
@@ -491,7 +516,8 @@ function recordClutch(
 
   bumpCombo(state, intensity);
   const points = awardScore(state, basePoints);
-  p.silk = Math.min(p.maxSilk, p.silk + 1);
+  // A midair Regen earns clutch points but always costs four Silk.
+  if (kind !== 'SILK_REGEN') grantSilk(p, 1);
   state.clutchCount += 1;
   state.clutchScore += points;
   if (!bypassCooldown) {
@@ -737,10 +763,14 @@ function grantSilk(p: PlayerState, amount: number): void {
   p.silk = Math.min(p.maxSilk, p.silk + amount);
 }
 
-export function getWeaponHitbox(p: PlayerState): [number, number, number, number] {
+export function getSkillHitbox(p: PlayerState): [number, number, number, number] {
   const cx = p.x + (p.w >> 1);
-  if (p.weapon === 1) {
-    // Thread-Whip: wide sweeping silk ribbon crescent
+  if (p.skill === Skill.Swing) {
+    const radius = toFP(30);
+    return [cx - radius, p.y + (p.h >> 1) - radius, radius * 2, radius * 2];
+  }
+  if (p.skill === Skill.Slash) {
+    // Sweeping Needle crescent
     if (p.slashDir === 1) {
       return [cx - toFP(34), p.y - toFP(44), toFP(68), toFP(44)];
     }
@@ -750,17 +780,7 @@ export function getWeaponHitbox(p: PlayerState): [number, number, number, number
     const x = p.facing > 0 ? p.x - toFP(12) : p.x + p.w + toFP(12) - toFP(74);
     return [x, p.y - toFP(8), toFP(74), toFP(44)];
   }
-  if (p.weapon === 2) {
-    // Bone-Hammer: heavy overhead-to-ground smash zone
-    if (p.slashDir === 1) {
-      return [cx - toFP(26), p.y - toFP(50), toFP(52), toFP(50)];
-    }
-    if (p.slashDir === 2) {
-      return [cx - toFP(24), p.y + toFP(4), toFP(48), toFP(46)];
-    }
-    const x = p.facing > 0 ? p.x + p.w - toFP(8) : p.x + toFP(8) - toFP(50);
-    return [x, p.y - toFP(16), toFP(50), p.h + toFP(22)];
-  }
+  if (p.skill === Skill.Regen) return [cx, p.y, 0, 0];
   // Needle: narrow high-speed piercing thrust/lance
   if (p.slashDir === 1) {
     return [cx - toFP(11), p.y - toFP(48), toFP(22), toFP(48)];
@@ -774,6 +794,12 @@ export function getWeaponHitbox(p: PlayerState): [number, number, number, number
   return [x, p.y + toFP(6), toFP(reach), toFP(16)];
 }
 
+function cutSilk(p: PlayerState): void {
+  if (!p.silkLine) return;
+  p.silkLine = null;
+  p.slashTicks = 0;
+}
+
 function damagePlayer(
   state: SimState,
   pit: boolean,
@@ -783,6 +809,8 @@ function damagePlayer(
   const p = state.player;
   if (!pit && p.invulnTicks > 0) return;
 
+  cutSilk(p);
+  p.chargedTicks = 0;
   p.hp -= 1;
   p.bindTicks = 0;
   dropStyleRankOnDamage(state);
@@ -911,11 +939,11 @@ function damageBoss(
   state: SimState,
   boss: BossState,
   dmg: number,
-  method: 'stomp' | 'dash' | 'crate' | 'needle',
+  method: HitMethod,
   events: SimEvent[],
   collectEvents: boolean,
   wasChargeParry = false,
-  weapon: WeaponId = state.player.weapon,
+  skill: SkillId = state.player.skill,
   comboStep = state.player.slashComboStep,
   attackKind: AttackKind = method === 'crate'
     ? 'crate_crush'
@@ -928,7 +956,8 @@ function damageBoss(
   if (!boss.alive || boss.invulnTicks > 0) return;
   const prevPhase = boss.phase;
   boss.hp = Math.max(0, boss.hp - dmg);
-  boss.invulnTicks = method === 'needle' ? (weapon === 0 ? 18 : weapon === 1 ? 24 : 30) : 38;
+  const skillHit = method === 'needle' || method === 'silk';
+  boss.invulnTicks = skillHit ? (skill === Skill.Stab ? 18 : skill === Skill.Slash ? 24 : 30) : 38;
   boss.hitFlashTicks = 14;
   bumpCombo(state, dmg >= 2 ? 3 : 2);
   const basePts = method === 'crate' ? 420 : wasChargeParry ? 380 : dmg >= 2 ? 340 : 240;
@@ -938,6 +967,7 @@ function damageBoss(
   const bx = fromFP(hitXFP);
   const by = fromFP(hitYFP);
 
+  const silkCombo = method === 'silk' && rewardSwingCombo(state, hitXFP, hitYFP, events, collectEvents);
   const styleBase =
     method === 'crate'
       ? 185
@@ -945,7 +975,7 @@ function damageBoss(
         ? wasChargeParry ? 195 : 135
         : method === 'dash'
           ? 112
-          : getWeaponProfile(weapon, 0).style + dmg * 20;
+          : getSkillProfile(skill, 0).style + dmg * 20;
   const styleKey =
     method === 'crate'
       ? 700
@@ -954,7 +984,7 @@ function damageBoss(
         : method === 'dash'
           ? 720
           : attackKindCode(attackKind);
-  addConfirmedStyle(state, styleBase, styleKey, weapon, events, collectEvents, hitXFP, hitYFP, true);
+  addConfirmedStyle(state, styleBase, styleKey, skill, events, collectEvents, hitXFP, hitYFP, true);
 
   if (boss.hp <= 0) {
     boss.alive = false;
@@ -968,12 +998,12 @@ function damageBoss(
     }
     const koBonus = awardScore(state, 900);
     if (collectEvents) {
-      events.push({ type: 'boss_defeat', x: bx, y: by, points: pts + koBonus });
+      events.push({ type: 'boss_defeat', name: boss.name, x: bx, y: by, points: pts + koBonus });
     }
     recordClutch(
       state,
       'BOSS_SLAY',
-      'TITAN SLAIN',
+      boss.warden ? 'WARDEN SLAIN' : 'TITAN SLAIN',
       method.toUpperCase(),
       500,
       3,
@@ -988,7 +1018,7 @@ function damageBoss(
 
   state.hitstopTicks = Math.max(
     state.hitstopTicks,
-    method === 'needle' ? getWeaponProfile(weapon, 0).hitstop : dmg >= 2 ? 6 : 4
+    skillHit ? getSkillProfile(skill, 0).hitstop : dmg >= 2 ? 6 : 4
   );
   if (method === 'crate') state.crateKills += 1;
 
@@ -1000,18 +1030,20 @@ function damageBoss(
       dmg,
       hpLeft: boss.hp,
       method,
-      weapon,
+      skill,
       comboStep,
       attackKind,
       points: pts,
     });
   }
 
-  if (method === 'crate' || wasChargeParry || dmg >= 2) {
+  if (!silkCombo && (method === 'crate' || wasChargeParry || dmg >= 2)) {
     recordClutch(
       state,
       'BOSS_HIT',
-      method === 'crate' ? 'BOSS CRUSH' : wasChargeParry ? 'BOSS PARRY' : 'CORE STOMP',
+      method === 'crate' ? 'BOSS CRUSH' : wasChargeParry ? 'BOSS PARRY'
+        : method === 'silk' ? 'SILK SWING' : method === 'dash' ? 'DASH STRIKE'
+        : method === 'stomp' ? 'CORE STOMP' : skill === Skill.Slash ? 'NEEDLE SLASH' : 'NEEDLE STAB',
       `-${dmg} HP · ${boss.hp}/${boss.maxHp}`,
       method === 'crate' ? 260 : 210,
       method === 'crate' || wasChargeParry ? 3 : 2,
@@ -1078,7 +1110,7 @@ function updateBoss(
       boss.engaged = true;
       boss.action = 'stalk';
       boss.actionTimer = 46;
-      state.sector = 4;
+      state.sector = state.scenario === 11 && boss.warden ? 2 : 4;
     }
     return;
   }
@@ -1361,7 +1393,7 @@ export function stepSimulationInPlace(
   // Capture rising-edge inputs even during hitstop frames for crisp Silksong responsiveness
   const jumpHeld = (mask & INPUT_JUMP) !== 0 ? 1 : 0;
   const dashHeld = (mask & INPUT_DASH) !== 0 ? 1 : 0;
-  const slashHeld = (mask & INPUT_SLASH) !== 0 ? 1 : 0;
+  const slashHeld = (mask & INPUT_USE) !== 0 ? 1 : 0;
   const bindHeld = (mask & INPUT_BIND) !== 0 ? 1 : 0;
   const jumpPressed = jumpHeld === 1 && p.prevJumpHeld === 0;
   const jumpReleased = jumpHeld === 0 && p.prevJumpHeld === 1;
@@ -1377,35 +1409,41 @@ export function stepSimulationInPlace(
   if (dashPressed) p.dashBufferTicks = DASH_BUFFER_TICKS;
   if (slashPressed) p.slashBufferTicks = SLASH_BUFFER_TICKS;
 
-  // Instant deterministic hot-swap between Needle / Thread-Whip / Bone-Hammer.
-  // Never grants Style/combo on swap itself — arms `pendingSwapCancelBonus` for confirmed hit!
-  let requestedWeapon: WeaponId | null = null;
-  if ((mask & INPUT_WEAPON_NEEDLE) !== 0) requestedWeapon = 0;
-  else if ((mask & INPUT_WEAPON_WHIP) !== 0) requestedWeapon = 1;
-  else if ((mask & INPUT_WEAPON_HAMMER) !== 0) requestedWeapon = 2;
-  if (requestedWeapon !== null && requestedWeapon !== p.weapon) {
+  // Switching out of Swing is a release too. A tap cannot charge the Needle.
+  const requestedSkill = skillFromInput(mask);
+  const switching = requestedSkill !== null && requestedSkill !== p.skill;
+  if (p.silkLine && (!slashHeld || switching)) {
+    if (state.tick - p.silkLine.castTick >= 8) p.chargedTicks = 120;
+    if (collectEvents) events.push({
+      type: 'silk_release', x: fromFP(p.x + (p.w >> 1)), y: fromFP(p.y + (p.h >> 1)),
+    });
+    cutSilk(p);
+  }
+  if (switching) {
     const midComboOrRecovery =
       p.slashWindupTicks > 0 ||
       p.slashTicks > 0 ||
       p.slashCooldown > 0 ||
       state.styleComboHits > 0;
-    p.weapon = requestedWeapon;
-    p.weaponSwapCancelTicks = SWAP_CANCEL_WINDOW_TICKS;
-    p.weaponSwapFlashTicks = 16;
+    // Holding Use through a switch chains into the next skill. Never carry
+    // a previous attack's live hitbox or hit list into the new skill.
+    p.slashWindupTicks = 0;
+    p.slashTicks = 0;
+    p.slashHitIds = [];
+    p.slashBufferTicks = slashHeld ? SLASH_BUFFER_TICKS : 0;
+    p.skill = requestedSkill;
+    p.skillSwapCancelTicks = SWAP_CANCEL_WINDOW_TICKS;
+    p.skillSwapFlashTicks = 16;
     p.pendingSwapCancelBonus = midComboOrRecovery ? SWAP_CANCEL_STYLE_BONUS : 55;
     p.slashComboStep = 0;
     p.slashComboWindowTicks = 0;
-    if (p.slashHitIds.length > 0 || p.slashTicks <= 2) {
-      p.slashWindupTicks = 0;
-      p.slashTicks = 0;
-    }
     p.slashCooldown = Math.min(p.slashCooldown, 2);
     if (collectEvents) {
       events.push({
-        type: 'weapon_swap',
+        type: 'skill_swap',
         x: fromFP(p.x + (p.w >> 1)),
         y: fromFP(p.y + (p.h >> 1)),
-        weapon: requestedWeapon,
+        skill: requestedSkill,
       });
     }
   }
@@ -1418,7 +1456,13 @@ export function stepSimulationInPlace(
   // Decrement simulation timers
   if (p.jumpBufferTicks > 0 && !jumpPressed) p.jumpBufferTicks -= 1;
   if (p.dashBufferTicks > 0 && !dashPressed) p.dashBufferTicks -= 1;
-  if (p.slashBufferTicks > 0 && !slashPressed) p.slashBufferTicks -= 1;
+  if (p.chargedTicks > 0) p.chargedTicks -= 1;
+  if (p.skill === Skill.Swing) {
+    // A held cast stays queued until cooldown ends and a knot is in reach.
+    if (!slashHeld) p.slashBufferTicks = 0;
+  } else if (p.slashBufferTicks > 0 && !slashPressed && !switching && p.bindTicks === 0) {
+    p.slashBufferTicks -= 1;
+  }
   if (p.dashCooldown > 0) p.dashCooldown -= 1;
   if (p.slashCooldown > 0) p.slashCooldown -= 1;
   if (p.slashComboWindowTicks > 0) {
@@ -1429,13 +1473,13 @@ export function stepSimulationInPlace(
   if (p.invulnTicks > 0) p.invulnTicks -= 1;
   if (p.wallJumpLockTicks > 0) p.wallJumpLockTicks -= 1;
   if (p.clutchCooldown > 0) p.clutchCooldown -= 1;
-  if (p.weaponSwapCancelTicks > 0) {
-    p.weaponSwapCancelTicks -= 1;
-    if (p.weaponSwapCancelTicks === 0 && p.slashWindupTicks === 0 && p.slashTicks === 0) {
+  if (p.skillSwapCancelTicks > 0) {
+    p.skillSwapCancelTicks -= 1;
+    if (p.skillSwapCancelTicks === 0 && p.slashWindupTicks === 0 && p.slashTicks === 0) {
       p.pendingSwapCancelBonus = 0;
     }
   }
-  if (p.weaponSwapFlashTicks > 0) p.weaponSwapFlashTicks -= 1;
+  if (p.skillSwapFlashTicks > 0) p.skillSwapFlashTicks -= 1;
   if (state.stylePulseTicks > 0) state.stylePulseTicks -= 1;
 
   // Deterministic Style Gauge & HUD visibility decay (integer-only).
@@ -1625,6 +1669,7 @@ export function stepSimulationInPlace(
           d.hp = d.maxHp;
           d.poise = d.maxPoise;
           d.staggerTicks = 0;
+          d.markTicks = 0;
           d.launchTicks = 0;
           d.vy = 0;
           d.hitFlashTicks = 0;
@@ -1642,6 +1687,7 @@ export function stepSimulationInPlace(
     if (d.nearMissCd > 0) d.nearMissCd -= 1;
     if (d.hitFlashTicks > 0) d.hitFlashTicks -= 1;
     if (d.staggerTicks > 0) d.staggerTicks -= 1;
+    if (d.markTicks > 0) d.markTicks -= 1;
     if (d.launchTicks > 0) d.launchTicks -= 1;
 
     if (d.launchTicks > 0 || d.vy !== 0) {
@@ -1682,10 +1728,10 @@ export function stepSimulationInPlace(
             4,
             92,
             'launch',
-            2,
+            p.skill,
             0,
             'crate_crush',
-            attackKeyForSlash(0, 2) + 40,
+            630, // Crate crush has its own attack key, alongside dash (610) and stomp (620).
             events,
             collectEvents
           );
@@ -1773,16 +1819,19 @@ export function stepSimulationInPlace(
     p.vy = 480;
   }
 
-  // Silksong Bind Heal trigger (press BIND when silk >= BIND_COST and missing mask HP)
+  // Regen is a non-damaging skill. H also quick-casts it without changing selection.
+  const useRegen = p.skill === Skill.Regen && p.slashBufferTicks > 0;
+  if (useRegen) p.slashBufferTicks = 0;
   if (
-    bindPressed &&
+    (bindPressed || useRegen) &&
     p.bindTicks === 0 &&
     p.dashTicks === 0 &&
     p.slashWindupTicks === 0 &&
-    p.slashTicks === 0 &&
+    (p.slashTicks === 0 || p.silkLine !== null) &&
     p.silk >= BIND_COST &&
     p.hp < p.maxHp
   ) {
+    cutSilk(p);
     p.bindTicks = BIND_CHANNEL_TICKS;
     p.jumpBufferTicks = 0;
     p.dashBufferTicks = 0;
@@ -1798,16 +1847,46 @@ export function stepSimulationInPlace(
     }
   }
 
-  // Multi-Weapon Attack trigger (Needle Thrust, Thread-Whip Sweep, or Bone-Hammer Slam!)
+  const silkTarget = p.skill === Skill.Swing && p.slashBufferTicks > 0 && p.dashTicks === 0
+    ? targetSilk(state) : null;
   if (
     p.slashBufferTicks > 0 &&
+    p.skill !== Skill.Regen &&
+    (p.skill !== Skill.Swing || (silkTarget && !p.silkLine)) &&
     p.slashCooldown === 0 &&
     p.slashWindupTicks === 0 &&
     p.slashTicks === 0 &&
     p.bindTicks === 0
   ) {
-    const sDir: SlashDir = !p.grounded && moveY > 0 ? 2 : moveY < 0 ? 1 : 0;
-    const profile = getWeaponProfile(p.weapon, sDir);
+    if (silkTarget) {
+      // A crate can connect while Swing is selected. Use the attack that
+      // actually hit, not the skill equipped at that moment.
+      const comboReady = state.styleComboHits > 0 &&
+        state.styleLastAttack !== attackKeyForSlash(0, Skill.Swing) &&
+        state.styleLastAttack !== attackKindCode('silk_swing');
+      p.silkLine = { ...silkTarget, comboReady };
+      p.grounded = false;
+      p.supportPlatformId = 0;
+      p.coyoteTicks = 0;
+      p.wallCoyoteTicks = 0;
+      p.jumpBufferTicks = 0;
+      if (p.facing * p.vx < toFP(4)) p.vx = p.facing * toFP(4);
+    }
+    const sDir: SlashDir = silkTarget ? 0 : !p.grounded && moveY > 0 ? 2 : moveY < 0 ? 1 : 0;
+    const profile = getSkillProfile(p.skill, sDir);
+    // Swing can carry the player past a launched target. If no direction
+    // is held, turn back for the charged follow-up without losing momentum.
+    if (p.chargedTicks > 0 && !silkTarget && !moveX && sDir === 0) {
+      let nearest = toFP(64);
+      for (const d of state.drones) {
+        if (!d.alive || !d.launchTicks || absInt(d.y - p.y) > toFP(34)) continue;
+        const dx = d.x + (d.w >> 1) - p.x - (p.w >> 1);
+        if (dx && absInt(dx) < nearest) {
+          nearest = absInt(dx);
+          p.facing = signInt(dx);
+        }
+      }
+    }
     const nextStep = p.slashComboWindowTicks > 0 ? (p.slashComboStep + 1) % 3 : 0;
     p.slashBufferTicks = 0;
     p.slashComboStep = nextStep;
@@ -1815,7 +1894,7 @@ export function stepSimulationInPlace(
     p.slashWindupTicks = profile.windupTicks;
     p.slashTicks = profile.activeTicks;
     p.slashMaxTicks = profile.activeTicks;
-    const swapCancel = p.weaponSwapCancelTicks > 0 ? 6 : 0;
+    const swapCancel = p.skillSwapCancelTicks > 0 ? 6 : 0;
     p.slashCooldown = Math.max(4, profile.cooldown - swapCancel);
     p.slashHitIds = [];
     p.slashDir = sDir;
@@ -1827,7 +1906,7 @@ export function stepSimulationInPlace(
         y: fromFP(p.y + (p.h >> 1)),
         dir: sDir,
         facing: p.facing,
-        weapon: p.weapon,
+        skill: p.skill,
         comboStep: nextStep,
         attackKind: profile.attackKind,
       });
@@ -1842,6 +1921,7 @@ export function stepSimulationInPlace(
     p.dashTicks === 0 &&
     (p.grounded || p.airDashReady)
   ) {
+    cutSilk(p);
     const wasAirborne = !p.grounded;
     const wasLowOrFalling = wasAirborne && (p.y > toFP(390) || p.vy > 1350) && !hasFloorDirectlyUnder(state, p.x, p.y, p.w, p.h);
 
@@ -1890,7 +1970,7 @@ export function stepSimulationInPlace(
   }
 
   // Jump execution: ground, coyote, or wall-jump (including wall coyote)
-  if (p.bindTicks === 0 && p.jumpBufferTicks > 0 && !wantsDrop) {
+  if (!p.silkLine && p.bindTicks === 0 && p.jumpBufferTicks > 0 && !wantsDrop) {
     if (p.coyoteTicks > 0) {
       const isCoyote = !p.grounded;
       const isBuffered = !jumpPressed;
@@ -1984,6 +2064,11 @@ export function stepSimulationInPlace(
         p.silk -= BIND_COST;
         p.hp = Math.min(p.maxHp, p.hp + 1);
         state.bindsUsed += 1;
+        // Preserve an existing chain; healing alone never creates a hit.
+        if (state.styleComboHits > 0 && state.comboActiveTicks > 0) {
+          rewardLink(state, 'COMBO SAVED', 180, p.x + (p.w >> 1), p.y, events, collectEvents);
+          state.styleGraceTicks += 60;
+        }
         state.score += 180;
         if (collectEvents) {
           events.push({
@@ -1996,8 +2081,8 @@ export function stepSimulationInPlace(
         if (wasCritical || !p.grounded) {
           recordClutch(
             state,
-            'SILK_BIND',
-            'SILK BIND',
+            'SILK_REGEN',
+            'SILK REGEN',
             wasCritical ? '1-mask save' : 'mid-air weave',
             180,
             wasCritical ? 3 : 2,
@@ -2019,6 +2104,8 @@ export function stepSimulationInPlace(
       p.vx = clampInt(p.vx, -DASH_END_SPEED_FP, DASH_END_SPEED_FP);
       if (p.vy < -950) p.vy = Math.trunc((p.vy * 55) / 100);
     }
+  } else if (p.silkLine) {
+    swingSilk(p, p.silkLine, moveX);
   } else {
     // Horizontal control
     if (p.wallJumpLockTicks === 0) {
@@ -2260,6 +2347,8 @@ export function stepSimulationInPlace(
     }
   }
 
+  if (p.silkLine && (p.grounded || !silkPathClear(state, p.silkLine.x))) cutSilk(p);
+
   // Handle landing transitions & clutch checks
   if (p.grounded) {
     if (!wasGrounded) {
@@ -2369,6 +2458,7 @@ export function stepSimulationInPlace(
   for (let i = 0; i < state.springs.length; i++) {
     const sp = state.springs[i];
     if (aabbOverlap(p.x, p.y, p.w, p.h, sp.x, sp.y - toFP(2), sp.w, sp.h + toFP(4)) && p.vy >= -320) {
+      cutSilk(p);
       p.vy = sp.power;
       p.grounded = false;
       p.coyoteTicks = 0;
@@ -2451,42 +2541,20 @@ export function stepSimulationInPlace(
     }
   }
 
-  // 7b. Multi-Weapon Windup Telegraph & Active Hitbox Resolution
+  // 7b. Resolve only the selected skill's attack.
   if (p.slashWindupTicks > 0) {
     p.slashWindupTicks -= 1;
-    if (p.weapon === 2 && p.grounded) {
-      p.vx = approachInt(p.vx, 0, 95);
-    }
-    if (p.slashWindupTicks === 0 && p.weapon === 2 && collectEvents) {
-      const impactX =
-        p.slashDir === 0
-          ? fromFP(p.x + (p.w >> 1)) + p.facing * 28
-          : fromFP(p.x + (p.w >> 1));
-      const impactY =
-        p.slashDir === 1
-          ? fromFP(p.y) - 24
-          : fromFP(p.y + p.h);
-      events.push({
-        type: 'hammer_impact',
-        x: impactX,
-        y: impactY,
-        facing: p.facing,
-        dir: p.slashDir,
-        comboStep: p.slashComboStep,
-        attackKind: p.slashAttackKind,
-      });
-    }
   } else if (p.slashTicks > 0) {
     p.slashTicks -= 1;
-    const [sx, sy, sw, sh] = getWeaponHitbox(p);
-    const profile = getWeaponProfile(p.weapon, p.slashDir);
+    const [sx, sy, sw, sh] = getSkillHitbox(p);
+    const profile = getSkillProfile(p.skill, p.slashDir);
     const isPogoSlash = p.slashDir === 2;
     let didPogo = false;
 
     const triggerPogo = (target: 'hazard' | 'drone' | 'crate' | 'boss', refX: number, refY: number) => {
       if (didPogo) return;
       didPogo = true;
-      p.vy = p.weapon === 2 ? POGO_BOUNCE_VY_FP - 220 : POGO_BOUNCE_VY_FP;
+      p.vy = POGO_BOUNCE_VY_FP;
       p.grounded = false;
       p.dashTicks = 0;
       p.airDashReady = true;
@@ -2499,8 +2567,8 @@ export function stepSimulationInPlace(
       addConfirmedStyle(
         state,
         target === 'boss' ? 92 : isStandalonePogo ? 96 : 68,
-        1000 + p.weapon,
-        p.weapon,
+        1000 + p.skill,
+        p.skill,
         events,
         collectEvents,
         refX,
@@ -2513,7 +2581,7 @@ export function stepSimulationInPlace(
           x: fromFP(p.x + (p.w >> 1)),
           y: fromFP(p.y + p.h),
           target,
-          weapon: p.weapon,
+          skill: p.skill,
           attackKind: p.slashAttackKind,
         });
       }
@@ -2533,57 +2601,62 @@ export function stepSimulationInPlace(
       }
     };
 
-    // Weapon Attack vs Armored Moss-Bugs / Shells
+    // Skill Attack vs Armored Moss-Bugs / Shells
     for (let i = 0; i < state.drones.length; i++) {
       const d = state.drones[i];
       if (!d.alive || p.slashHitIds.includes(d.id)) continue;
       if (aabbOverlap(sx, sy, sw, sh, d.x, d.y, d.w, d.h)) {
         p.slashHitIds.push(d.id);
-        const attackKey = attackKeyForSlash(p.slashDir, p.weapon);
-        const kbMode = isPogoSlash && p.weapon !== 2 ? 'pierce' : profile.knockbackMode;
+        const attackKey = attackKeyForSlash(p.slashDir, p.skill);
+        const charged = consumeCharge(p);
+        const launch = p.skill === Skill.Slash && d.markTicks > 0;
+        const juggle = p.skill === Skill.Swing && d.launchTicks > 0;
+        if (p.skill === Skill.Stab) {
+          grantSilk(p, 1);
+          d.markTicks = 90;
+        } else if (launch) {
+          d.markTicks = 0;
+        }
         damageDroneEnemy(
           state,
           d,
-          profile.damage,
-          profile.poise,
-          kbMode,
-          p.weapon,
+          profile.damage + (charged ? 2 : 0),
+          profile.poise + (charged ? 30 : 0),
+          launch ? 'launch' : profile.knockbackMode,
+          p.skill,
           p.slashComboStep,
           p.slashAttackKind,
           attackKey,
           events,
           collectEvents
         );
+        const hitX = d.x + (d.w >> 1);
+        if (launch) rewardLink(state, 'LAUNCH', 200, hitX, d.y, events, collectEvents);
+        if (juggle) rewardLink(state, 'AIR COMBO', 300, hitX, d.y, events, collectEvents);
+        if (charged) rewardLink(state, 'SILK STRIKE', 240, hitX, d.y, events, collectEvents);
         state.hitstopTicks = Math.max(state.hitstopTicks, profile.hitstop);
         if (isPogoSlash) {
           triggerPogo('drone', d.x + (d.w >> 1), d.y + (d.h >> 1));
-        } else if (p.weapon === 2) {
-          if (p.grounded) p.vx = approachInt(p.vx, -p.facing * 220, 220);
-        } else if (p.weapon === 0 && p.grounded) {
+        } else if (p.skill === Skill.Stab && p.grounded) {
           p.vx = approachInt(p.vx, -p.facing * 160, 160);
         }
       }
     }
 
-    // Weapon Attack vs Crates (Bone-Hammer crushes crates harder!)
+    // Redirect crates with a skill hit.
     for (let i = 0; i < state.crates.length; i++) {
       const c = state.crates[i];
       if (!c.active || p.slashHitIds.includes(c.id)) continue;
       if (aabbOverlap(sx, sy, sw, sh, c.x, c.y, c.w, c.h)) {
         p.slashHitIds.push(c.id);
         const dir = c.x + (c.w >> 1) >= p.x + (p.w >> 1) ? 1 : -1;
-        const crateImpulse =
-          p.weapon === 2
-            ? CRATE_DASH_IMPULSE_FP + 680
-            : p.weapon === 1
-              ? CRATE_DASH_IMPULSE_FP - 280
-              : CRATE_DASH_IMPULSE_FP;
+        const crateImpulse = p.skill === Skill.Slash ? CRATE_DASH_IMPULSE_FP + 320 : CRATE_DASH_IMPULSE_FP;
         c.vx = dir * crateImpulse;
-        c.vy = p.slashDir === 1 ? -1950 : p.weapon === 2 ? -640 : Math.min(c.vy, -320);
+        c.vy = p.slashDir === 1 ? -1950 : p.skill === Skill.Slash ? -640 : Math.min(c.vy, -320);
         c.grounded = false;
         c.hitFlash = 10;
         grantSilk(p, 1);
-        state.hitstopTicks = Math.max(state.hitstopTicks, p.weapon === 2 ? 4 : 2);
+        state.hitstopTicks = Math.max(state.hitstopTicks, p.skill === Skill.Slash ? 4 : 2);
         if (collectEvents) {
           events.push({
             type: 'crate_hit',
@@ -2612,7 +2685,7 @@ export function stepSimulationInPlace(
       }
     }
 
-    // Weapon Parry vs Boss Bolts (Thread-Whip's wide ribbon parries with bonus Style!)
+    // A wide Slash parry grants bonus Style.
     for (let i = state.bossProjectiles.length - 1; i >= 0; i--) {
       const pr = state.bossProjectiles[i];
       if (!pr.active || pr.kind !== 'bolt' || p.slashHitIds.includes(pr.id)) continue;
@@ -2625,29 +2698,29 @@ export function stepSimulationInPlace(
         awardScore(state, 160);
         addConfirmedStyle(
           state,
-          p.weapon === 1 ? 165 : 140,
-          2000 + p.weapon,
-          p.weapon,
+          p.skill === Skill.Slash ? 165 : 140,
+          2000 + p.skill,
+          p.skill,
           events,
           collectEvents,
           pr.x + (pr.w >> 1),
           pr.y + (pr.h >> 1),
           true
         );
-        state.hitstopTicks = Math.max(state.hitstopTicks, p.weapon === 2 ? 5 : 3);
+        state.hitstopTicks = Math.max(state.hitstopTicks, p.skill === Skill.Slash ? 5 : 3);
         if (collectEvents) {
           events.push({
             type: 'parry',
             x: fromFP(pr.x + (pr.w >> 1)),
             y: fromFP(pr.y + (pr.h >> 1)),
-            weapon: p.weapon,
+            skill: p.skill,
             attackKind: p.slashAttackKind,
           });
         }
         recordClutch(
           state,
           'NEAR_MISS',
-          p.weapon === 1 ? 'WHIP PARRY' : p.weapon === 2 ? 'HAMMER CRUSH' : 'NEEDLE PARRY',
+          p.skill === Skill.Swing ? 'SILK PARRY' : 'NEEDLE PARRY',
           'bolt deflected',
           170,
           3,
@@ -2659,40 +2732,41 @@ export function stepSimulationInPlace(
       }
     }
 
-    // Weapon Attack vs Boss Monster (scaled per weapon: Needle 1, Whip 2, Hammer 3; +1 when stunned!)
+    // Invulnerable bosses cannot consume charges or supply Silk.
     if (state.boss && state.boss.alive && !p.slashHitIds.includes(state.boss.id)) {
       const b = state.boss;
       if (aabbOverlap(sx, sy, sw, sh, b.x, b.y, b.w, b.h)) {
         p.slashHitIds.push(b.id);
-        grantSilk(p, 2);
-        const baseWeaponDmg = p.weapon === 2 ? 3 : p.weapon === 1 ? 2 : 1;
-        const dmg = baseWeaponDmg + (b.action === 'stunned' ? 1 : 0);
         if (b.invulnTicks === 0) {
+          const charged = consumeCharge(p);
+          const dmg = profile.damage + (charged ? 2 : 0) + (b.action === 'stunned' ? 1 : 0);
+          grantSilk(p, p.skill === Skill.Stab ? 2 : 1);
           damageBoss(
             state,
             b,
             dmg,
-            'needle',
+            p.skill === Skill.Swing ? 'silk' : 'needle',
             events,
             collectEvents,
             false,
-            p.weapon,
+            p.skill,
             p.slashComboStep,
             p.slashAttackKind
           );
+          if (charged) rewardLink(state, 'SILK STRIKE', 240, b.x + (b.w >> 1), b.y, events, collectEvents);
         }
         if (isPogoSlash) {
           p.invulnTicks = Math.max(p.invulnTicks, 18);
           triggerPogo('boss', b.x + (b.w >> 1), b.y + toFP(12));
         } else {
           const away = p.x + (p.w >> 1) < b.x + (b.w >> 1) ? -1 : 1;
-          p.vx = away * (p.weapon === 0 ? 480 : p.weapon === 1 ? 380 : 680);
+          p.vx = away * (p.skill === Skill.Stab ? 480 : p.skill === Skill.Slash ? 380 : 680);
           p.invulnTicks = Math.max(p.invulnTicks, 12);
         }
       }
     }
 
-    if (p.slashTicks === 0 && p.slashHitIds.length === 0 && p.weaponSwapCancelTicks === 0) {
+    if (p.slashTicks === 0 && p.slashHitIds.length === 0 && p.skillSwapCancelTicks === 0) {
       p.pendingSwapCancelBonus = 0;
     }
   }
@@ -2703,6 +2777,9 @@ export function stepSimulationInPlace(
     if (!d.alive) continue;
 
     if (aabbOverlap(p.x, p.y, p.w, p.h, d.x, d.y, d.w, d.h)) {
+      // Pass through bugs already struck by the spinning silk.
+      if (d.staggerTicks > 0 && ((p.silkLine && p.slashHitIds.includes(d.id)) ||
+        (p.chargedTicks > 0 && d.launchTicks > 0))) continue;
       const isStomp = p.vy > 0 && p.y + p.h <= d.y + toFP(16);
       const isDashStrike = p.dashTicks > 0;
       if (isStomp || isDashStrike) {
@@ -2712,7 +2789,7 @@ export function stepSimulationInPlace(
           2,
           isDashStrike ? 46 : 40,
           isDashStrike ? 'launch' : 'pierce',
-          isDashStrike ? 0 : p.weapon,
+          isDashStrike ? 0 : p.skill,
           0,
           isDashStrike ? 'dash_strike' : 'stomp',
           isDashStrike ? 610 : 620,
@@ -2816,6 +2893,10 @@ export function stepSimulationInPlace(
     const b = state.boss;
     // Soft vault entrance lock once the boss battle is engaged
     const lockX = b.engageX - toFP(10);
+    if (state.scenario === 11 && b.warden && p.x + p.w > b.arenaMaxX + toFP(60)) {
+      p.x = b.arenaMaxX + toFP(60) - p.w;
+      if (p.vx > 0) p.vx = 0;
+    }
     if (b.engaged && p.x < lockX) {
       p.x = lockX;
       if (p.vx < 0) p.vx = 0;
@@ -2892,7 +2973,7 @@ export function stepSimulationInPlace(
           state,
           95,
           2100,
-          p.weapon,
+          p.skill,
           events,
           collectEvents,
           pr.x + (pr.w >> 1),
@@ -2939,10 +3020,24 @@ export function stepSimulationInPlace(
     if (state.gameOver !== 0) return events;
   }
 
+  // Switch arenas after combat resolution so a hit cannot touch both bosses.
+  if (state.scenario === 11 && state.boss?.warden && !state.boss.alive) {
+    state.bossProjectiles.length = 0;
+    state.boss = createTitan(state.boss.id + 2, state.rngState & 1);
+  }
+
   // 11. Goal gate completion check (remains sealed while boss monster is alive)
   const g = state.goal;
   const goalLocked = state.boss !== null && state.boss.alive;
   if (!goalLocked && aabbOverlap(p.x, p.y, p.w, p.h, g.x, g.y, g.w, g.h)) {
+    if (state.scenario === 12) {
+      enterNextRoom(state);
+      if (collectEvents) events.push({
+        type: 'checkpoint', room: true, sector: state.sector,
+        x: fromFP(state.player.x), y: fromFP(state.player.y),
+      });
+      return events;
+    }
     state.victory = 1;
     state.sector = 4;
     const speedBonus = Math.max(200, 3200 - state.tick);
@@ -2979,6 +3074,31 @@ export function stepSimulationInPlace(
   return events;
 }
 
+// Replace the room and transient movement state only. The recording, combat
+// history, score, resources and simulation clock belong to the entire run.
+function enterNextRoom(state: SimState): void {
+  const next = createInitialState(state.seed, 12, state.sector + 1);
+  const p = state.player;
+  state.player = {
+    ...next.player, hp: p.hp, silk: p.silk, skill: p.skill,
+    prevJumpHeld: p.prevJumpHeld, prevDashHeld: p.prevDashHeld,
+    prevSlashHeld: p.prevSlashHeld, prevBindHeld: p.prevBindHeld,
+  };
+  state.sector = next.sector;
+  state.rngState = next.rngState;
+  state.levelW = next.levelW;
+  state.maxX = next.maxX;
+  state.platforms = next.platforms;
+  state.crates = next.crates;
+  state.springs = next.springs;
+  state.hazards = next.hazards;
+  state.drones = next.drones;
+  state.shards = next.shards;
+  state.goal = next.goal;
+  state.totalShards += next.totalShards;
+  state.score += 500;
+}
+
 export function cloneState(s: SimState): SimState {
   return {
     ...s,
@@ -2993,7 +3113,8 @@ export function cloneState(s: SimState): SimState {
     boss: s.boss ? { ...s.boss } : null,
     bossProjectiles: s.bossProjectiles.map((pr) => ({ ...pr })),
     goal: { ...s.goal },
-    clutches: s.clutches.map((cl) => ({ ...cl })),
+    // Recorded moments never change. Only the list is pushed or popped.
+    clutches: s.clutches.slice(),
   };
 }
 
@@ -3038,7 +3159,7 @@ export function hashState(s: SimState): number {
   h = hashMixInt(h, s.stylePulseTicks);
   h = hashMixInt(h, s.comboActiveTicks);
   h = hashMixInt(h, s.lastHitTick);
-  h = hashMixInt(h, s.styleLastWeapon);
+  h = hashMixInt(h, s.styleLastSkill);
   h = hashMixInt(h, s.styleLastAttack);
   h = hashMixInt(h, s.styleSameCount);
   for (let i = 0; i < s.styleHistory.length; i++) h = hashMixInt(h, s.styleHistory[i]);
@@ -3079,9 +3200,16 @@ export function hashState(s: SimState): number {
   h = hashMixInt(h, p.slashComboStep);
   h = hashMixInt(h, p.slashComboWindowTicks);
   h = hashMixInt(h, attackKindCode(p.slashAttackKind));
-  h = hashMixInt(h, p.weapon);
-  h = hashMixInt(h, p.weaponSwapCancelTicks);
-  h = hashMixInt(h, p.weaponSwapFlashTicks);
+  h = hashMixInt(h, p.skill);
+  h = hashMixInt(h, p.chargedTicks);
+  if (p.silkLine) {
+    h = hashMixInt(h, p.silkLine.x);
+    h = hashMixInt(h, p.silkLine.length);
+    h = hashMixInt(h, p.silkLine.castTick);
+    h = hashMixInt(h, p.silkLine.comboReady ? 1 : 0);
+  }
+  h = hashMixInt(h, p.skillSwapCancelTicks);
+  h = hashMixInt(h, p.skillSwapFlashTicks);
   h = hashMixInt(h, p.pendingSwapCancelBonus);
   h = hashMixInt(h, p.bindTicks);
   h = hashMixInt(h, p.silk);
@@ -3131,6 +3259,7 @@ export function hashState(s: SimState): number {
     h = hashMixInt(h, d.maxHp);
     h = hashMixInt(h, d.poise);
     h = hashMixInt(h, d.staggerTicks);
+    h = hashMixInt(h, d.markTicks);
     h = hashMixInt(h, d.launchTicks);
     h = hashMixInt(h, d.hitFlashTicks);
   }

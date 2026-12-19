@@ -1,5 +1,5 @@
 import { formatShortHash } from './fixed';
-import { ReplayTape, encodeTapeToken } from './replay';
+import { LOOM_IMPORT_TICKS, ReplayTape, encodeTapeToken } from './replay';
 
 export interface HighScoreEntry {
   id: string;
@@ -68,7 +68,9 @@ export function saveHighScoreFromTape(tape: ReplayTape): {
   let token = '';
   try {
     const encoded = encodeTapeToken(tape);
-    if (encoded.length <= 7000) token = encoded;
+    if (tape.scenario === 12) {
+      if (tape.finalTick <= LOOM_IMPORT_TICKS && encoded.length <= 120000) token = encoded;
+    } else if (encoded.length <= 7000) token = encoded;
   } catch {
     token = '';
   }

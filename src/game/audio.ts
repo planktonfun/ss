@@ -1,4 +1,4 @@
-import { SimEvent } from './types';
+import { SimEvent, Skill } from './types';
 
 const SCALE_HZ = [523.25, 587.33, 659.25, 739.99, 783.99, 880.0, 987.77, 1046.5, 1174.66];
 
@@ -137,27 +137,26 @@ class SoundEngine {
 
         case 'slash': {
           const stepMul = 1 + ev.comboStep * 0.07;
-          if (ev.weapon === 0) {
+          if (ev.skill === Skill.Stab) {
             // Needle: crisp high-velocity metallic thrust
             this.noise(0.042, 3600, 2.4, 0.068 * v);
             this.tone((ev.dir === 1 ? 1080 : 940) * stepMul, 1540 * stepMul, 0.048, 'triangle', 0.055 * v);
-          } else if (ev.weapon === 1) {
-            // Thread-Whip: sweeping silk ribbon whoosh + lash snap
+          } else if (ev.skill === Skill.Slash) {
+            // The Needle cuts a wider arc during Slash
             this.noise(0.085, 2150, 1.4, 0.078 * v);
             this.tone(360 * stepMul, 1120 * stepMul, 0.078, 'sine', 0.055 * v);
             this.tone(1680, 920, 0.032, 'triangle', 0.045 * v, 0.04);
-          } else {
-            // Bone-Hammer: deep heavy overhead windup whoosh
-            this.noise(0.095, 720, 1.1, 0.072 * v);
-            this.tone(210, 92, 0.095, 'sawtooth', 0.058 * v);
+          } else if (ev.skill === Skill.Swing) {
+            this.noise(0.075, 3500, 1.5, 0.05 * v);
+            this.tone(460, 1460, 0.10, 'sine', 0.055 * v);
+            this.tone(1250, 820, 0.13, 'triangle', 0.035 * v, 0.075);
           }
           break;
         }
 
-        case 'hammer_impact':
-          this.noise(0.15, 540, 0.85, 0.125 * v);
-          this.tone(138, 38, 0.2, 'sine', 0.125 * v);
-          this.tone(240, 68, 0.13, 'sawtooth', 0.075 * v);
+        case 'skill_link':
+          this.tone(880, 1320, 0.09, 'sine', 0.042 * v);
+          this.tone(1320, 1760, 0.12, 'sine', 0.032 * v, 0.045);
           break;
 
         case 'pogo':
@@ -223,22 +222,25 @@ class SoundEngine {
 
         case 'enemy_hit': {
           const stepBoost = 1 + ev.comboStep * 0.06;
-          if (ev.weapon === 0) {
+          if (ev.skill === Skill.Stab) {
             this.noise(0.04, 3100, 2.0, 0.052 * v);
             this.tone(780 * rankPitch * stepBoost, 1180 * rankPitch, 0.055, 'triangle', 0.05 * v);
-          } else if (ev.weapon === 1) {
+          } else if (ev.skill === Skill.Slash) {
             this.noise(0.06, 1950, 1.5, 0.065 * v);
             this.tone(520 * rankPitch * stepBoost, 340 * rankPitch, 0.075, 'sawtooth', 0.046 * v);
-          } else {
-            this.noise(0.095, 860, 0.95, 0.105 * v);
-            this.tone(195 * rankPitch, 56, 0.12, 'sawtooth', 0.078 * v);
-            this.tone(390 * rankPitch * stepBoost, 180, 0.09, 'square', 0.045 * v, 0.012);
+          } else if (ev.skill === Skill.Swing) {
+            this.tone(890, 1540, 0.075, 'triangle', 0.05 * v);
+            this.noise(0.04, 2800, 1.5, 0.055 * v);
           }
           break;
         }
 
-        case 'weapon_swap':
-          this.tone(520, ev.weapon === 2 ? 210 : ev.weapon === 1 ? 390 : 760, 0.07, 'triangle', 0.05 * v);
+        case 'silk_release':
+          this.tone(1220, 690, 0.08, 'sine', 0.04 * v);
+          break;
+
+        case 'skill_swap':
+          this.tone(520, [760, 520, 980, 660][ev.skill], 0.07, 'triangle', 0.05 * v);
           break;
 
         case 'style_rank':

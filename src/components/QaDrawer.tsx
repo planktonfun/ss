@@ -31,7 +31,7 @@ interface QaDrawerProps {
   onRunAll: () => void;
   onRunOne: (id: string) => void;
   onRunSoak: () => void;
-  onWatchTape: (tape: ReplayTape) => void;
+  onWatchTape: (tape: ReplayTape, clutchIndex?: number) => void;
   onWatchImported: (tape: ReplayTape) => void;
 }
 
@@ -102,7 +102,7 @@ export const QaDrawer: React.FC<QaDrawerProps> = ({
     } catch (err) {
       setTokenMsg({
         ok: false,
-        text: err instanceof Error ? err.message : 'Invalid TL5 token',
+        text: err instanceof Error ? err.message : 'Invalid TL6 token',
       });
     }
   };
@@ -238,16 +238,33 @@ export const QaDrawer: React.FC<QaDrawerProps> = ({
                         <span className="text-white/38">{level.difficulty}</span>
                         <span
                           className={`rounded px-1 text-[8px] ${
-                            level.fullClearCaptured
+                            level.passed
                               ? 'bg-emerald-500/20 text-emerald-300'
                               : 'bg-red-500/20 text-red-300'
                           }`}
                         >
-                          {level.fullClearCaptured ? 'CLEAR' : 'DNF'}
+                          {level.courseId === 12 ? `ROOM ${level.bestTape.sector}` : level.fullClearCaptured ? 'CLEAR' : 'DNF'}
                         </span>
                       </div>
                       <div className="truncate font-mono-tech text-[8.5px] text-white/45">
-                        {level.victories}/{level.runsCompleted} clears · rank {STYLE_RANK_LABELS[level.peakStyleRank]} ({level.peakComboHits}h) · {level.bestTape.finalTick}T · seeds {level.firstSeed}–{level.lastSeed}
+                        {level.courseId === 12 ? `${level.runsCompleted} runs` : `${level.victories}/${level.runsCompleted} clears`} · rank {STYLE_RANK_LABELS[level.peakStyleRank]} ({level.peakComboHits}h) · {level.bestTape.finalTick}T · seeds {level.firstSeed}–{level.lastSeed}
+                      </div>
+                      <div className="flex items-center gap-2 font-mono-tech text-[9px] text-violet-200">
+                        <span>{level.swings} {level.swings === 1 ? 'swing' : 'swings'}</span>
+                        {level.silkHighlight && (
+                          <button
+                            type="button"
+                            title={`Watch the best Silk combo in ${level.name}`}
+                            onClick={() => {
+                              const clip = level.silkHighlight;
+                              if (clip) onWatchTape(clip.tape, clip.index);
+                            }}
+                            className="flex items-center gap-1 rounded border border-violet-300/30 bg-violet-400/10 px-1.5 py-1 font-bold hover:bg-violet-400/25"
+                          >
+                            <Play className="size-2.5 fill-current" />
+                            SILK COMBO +{level.silkHighlight.points.toLocaleString()}
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -366,7 +383,7 @@ export const QaDrawer: React.FC<QaDrawerProps> = ({
       <div className="border-t border-white/10 bg-[#16191F] px-3.5 py-2.5">
         <div className="mb-1.5 flex items-center justify-between">
           <span className="font-mono-tech text-[10px] font-semibold tracking-wider text-white/55">
-            TL5 TAPE TOKEN (RLE + CRC)
+            TL6 TAPE TOKEN (RLE + CRC)
           </span>
           <button
             type="button"
@@ -386,7 +403,7 @@ export const QaDrawer: React.FC<QaDrawerProps> = ({
               setTokenInput(e.target.value);
               setTokenMsg(null);
             }}
-            placeholder="Paste TL5.<seed>.<scn>.<crc>..."
+            placeholder="Paste TL6.<seed>.<scn>.<crc>..."
             className="h-7 min-w-0 flex-1 rounded border border-white/12 bg-[#111418] px-2 font-mono-tech text-[10px] text-[#F4F0E6] placeholder:text-white/28 focus:border-[#FF4D1A] focus:outline-none"
           />
           <button

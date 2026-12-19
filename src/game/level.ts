@@ -60,9 +60,11 @@ function makePlayer(xPx: number, yPx: number) {
     slashComboWindowTicks: 0,
     slashAttackKind: 'needle_thrust' as const,
     slashHitIds: [] as number[],
-    weapon: 0 as const,
-    weaponSwapCancelTicks: 0,
-    weaponSwapFlashTicks: 0,
+    skill: 0 as const,
+    silkLine: null,
+    chargedTicks: 0,
+    skillSwapCancelTicks: 0,
+    skillSwapFlashTicks: 0,
     pendingSwapCancelBonus: 0,
     bindTicks: 0,
     silk: 4,
@@ -84,9 +86,88 @@ function makePlayer(xPx: number, yPx: number) {
   };
 }
 
-export function createInitialState(seed: number, scenario: ScenarioId = 0): SimState {
+export function createTitan(id: number, startAttack: number): BossState {
+  const floorY = 424;
+  const bw = 78;
+  const bh = 84;
+  return {
+    id,
+    name: 'MOSS TITAN',
+    x: toFP(2490),
+    y: toFP(floorY - bh),
+    w: toFP(bw),
+    h: toFP(bh),
+    vx: 0,
+    vy: 0,
+    facing: -1,
+    hp: 16,
+    maxHp: 16,
+    phase: 1,
+    alive: true,
+    engaged: false,
+    action: 'idle',
+    actionTimer: 36,
+    attackIndex: startAttack,
+    invulnTicks: 0,
+    hitFlashTicks: 0,
+    grounded: true,
+    arenaMinX: toFP(1874),
+    arenaMaxX: toFP(2688),
+    floorY: toFP(floorY),
+    targetX: toFP(2200),
+    gearAngle: 0,
+    crateRespawnTimer: 0,
+    nearMissCd: 0,
+    nextProjId: 9000,
+    shotsRemaining: 0,
+    warden: false,
+    engageX: toFP(1858),
+  };
+}
+
+function createWarden(id: number, startAttack: number): BossState {
+  const arenaY = 424;
+  const bw = 74;
+  const bh = 80;
+  return {
+    id,
+    name: 'SPORE WARDEN',
+    x: toFP(2380),
+    y: toFP(arenaY - bh),
+    w: toFP(bw),
+    h: toFP(bh),
+    vx: 0,
+    vy: 0,
+    facing: -1,
+    hp: 20,
+    maxHp: 20,
+    phase: 1,
+    alive: true,
+    engaged: false,
+    action: 'idle',
+    actionTimer: 54,
+    attackIndex: startAttack,
+    invulnTicks: 0,
+    hitFlashTicks: 0,
+    grounded: true,
+    arenaMinX: toFP(1880),
+    arenaMaxX: toFP(2720),
+    floorY: toFP(arenaY),
+    targetX: toFP(2280),
+    gearAngle: 0,
+    crateRespawnTimer: 0,
+    nearMissCd: 0,
+    nextProjId: 9000,
+    shotsRemaining: 0,
+    warden: true,
+    engageX: toFP(1808),
+  };
+}
+
+export function createInitialState(seed: number, scenario: ScenarioId = 0, room = 1): SimState {
   const cleanSeed = Math.abs(Math.trunc(seed)) % 999999 || 4821;
-  let rng = normalizeSeed(cleanSeed);
+  // Room generation uses only the run seed and room index, never the time spent playing.
+  let rng = normalizeSeed(scenario === 12 ? cleanSeed ^ Math.imul(room, 0x9e3779b9) : cleanSeed);
   const rand = (min: number, max: number): number => {
     rng = nextRng(rng);
     return rngRange(rng, min, max);
@@ -346,6 +427,7 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0): SimS
       poise: 40 + tierHp * 4,
       maxPoise: 40 + tierHp * 4,
       staggerTicks: 0,
+      markTicks: 0,
       launchTicks: 0,
       hitFlashTicks: 0,
       respawnIn: 0,
@@ -637,7 +719,7 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0): SimS
     addShard(3900, 307, 200);
     goal = { x: toFP(3960), y: toFP(266), w: toFP(46), h: toFP(84) };
     addSolid(4052, 60, 28, 480);
-  } else if (scenario === 8) {
+  } else if (scenario === 8 || scenario === 11) {
     // LV05 — COLOSSUS: Punchy 3-sector vault approach leading into a locked
     // multi-phase deterministic boss monster arena ("IRONCLAD COLOSSUS MK-V").
     levelW = 2820;
@@ -651,46 +733,65 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0): SimS
     // Left boundary wall
     addSolid(0, 60, 28, 480);
 
-    // ── SECTOR 1 (0 .. 520): APPROACH — immediate crate-KO warm-up ──
-    addSolid(0, 410, 405, 130);
-    player = makePlayer(72, 380);
-    addShard(134, 390, 120);
-    addShard(168, 390, 120);
-    addCrate(204, 410);
-    addDrone(328, 410, 276, 388, 390);
-    addShard(466, 304, 160, true);
+    if (scenario === 11) {
+      // A flat dueling floor with two escape routes above the Warden's volleys.
+      player = makePlayer(72, 394);
+      addSolid(0, 424, 1440, 116);
+      addShard(180, 395);
+      addDrone(295, 424, 240, 376);
+      addCheckpoint(2, 488, 424);
+      addOneway(558, 322, 146);
+      addOneway(1100, 322, 146);
+      addShard(630, 282, 160);
+      addShard(900, 236, 200, true);
+      addShard(1172, 282, 160);
+      addCheckpoint(3, 1384, 424);
+      addCrumble(1510, 388, 100);
+      addShard(1560, 346, 220, true);
+      addSolid(1680, 424, 110, 116);
+      addShard(1735, 385);
+    } else {
+      // ── SECTOR 1 (0 .. 520): APPROACH — immediate crate-KO warm-up ──
+      addSolid(0, 410, 405, 130);
+      player = makePlayer(72, 380);
+      addShard(134, 390, 120);
+      addShard(168, 390, 120);
+      addCrate(204, 410);
+      addDrone(328, 410, 276, 388, 390);
+      addShard(466, 304, 160, true);
 
-    // ── SECTOR 2 (520 .. 1340): ANTECHAMBER — spike hop, carriage & laser gate ──
-    const s2Y = 384 + j1;
-    addSolid(524, s2Y, 248, 540 - s2Y);
-    addCheckpoint(2, 568, s2Y);
-    addSpike(646, s2Y, 38, 15);
-    addShard(665, s2Y - 68, 140);
-    addSpring(720, s2Y);
+      // ── SECTOR 2 (520 .. 1340): ANTECHAMBER — spike hop, carriage & laser gate ──
+      const s2Y = 384 + j1;
+      addSolid(524, s2Y, 248, 540 - s2Y);
+      addCheckpoint(2, 568, s2Y);
+      addSpike(646, s2Y, 38, 15);
+      addShard(665, s2Y - 68, 140);
+      addSpring(720, s2Y);
 
-    addMoving(842, 344 + j2, 118, 20, 'x', 50, 7, pMov1);
-    addShard(901, 294 + j2, 150);
-    addOneway(860, 468, 104);
-    addSpring(895, 468);
+      addMoving(842, 344 + j2, 118, 20, 'x', 50, 7, pMov1);
+      addShard(901, 294 + j2, 150);
+      addOneway(860, 468, 104);
+      addSpring(895, 468);
 
-    addSolid(1042, 370, 268, 170);
-    addDrone(1152, 370, 1084, 1236, 400);
-    addShard(1156, 302, 150);
-    addSolid(1254, 78, 48, 92);
-    addLaser(1273, 170, 200, 138, 38, 32, pLas1);
-    addShard(1278, 276, 200, true);
+      addSolid(1042, 370, 268, 170);
+      addDrone(1152, 370, 1084, 1236, 400);
+      addShard(1156, 302, 150);
+      addSolid(1254, 78, 48, 92);
+      addLaser(1273, 170, 200, 138, 38, 32, pLas1);
+      addShard(1278, 276, 200, true);
 
-    // ── SECTOR 3 (1360 .. 1820): SEALED GATE — crumble step & oscillating saw ──
-    addSolid(1366, 380, 176, 160);
-    addCheckpoint(3, 1412, 380);
-    addShard(1490, 342, 140);
+      // ── SECTOR 3 (1360 .. 1820): SEALED GATE — crumble step & oscillating saw ──
+      addSolid(1366, 380, 176, 160);
+      addCheckpoint(3, 1412, 380);
+      addShard(1490, 342, 140);
 
-    addCrumble(1592, 366, 94);
-    addShard(1639, 326, 160);
-    addSaw(1724, 304, 'y', 38, 8, pSaw1, 28);
-    addShard(1724, 218, 180, true);
-    addOneway(1602, 470, 116);
-    addSpring(1644, 470);
+      addCrumble(1592, 366, 94);
+      addShard(1639, 326, 160);
+      addSaw(1724, 304, 'y', 38, 8, pSaw1, 28);
+      addShard(1724, 218, 180, true);
+      addOneway(1602, 470, 116);
+      addSpring(1644, 470);
+    }
 
     // Heavy architectural archway framing the boss vault entrance
     addSolid(1804, 60, 42, 188);
@@ -718,46 +819,66 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0): SimS
     addCrate(2128, floorY);
     addCrate(2282, floorY);
 
-    // The Boss Monster: IRONCLAD COLOSSUS MK-V (pure integer Q24.8 state)
-    const bw = 78;
-    const bh = 84;
-    boss = {
-      id: nextId++,
-      name: 'MOSS TITAN',
-      x: toFP(2490),
-      y: toFP(floorY - bh),
-      w: toFP(bw),
-      h: toFP(bh),
-      vx: 0,
-      vy: 0,
-      facing: -1,
-      hp: 16,
-      maxHp: 16,
-      phase: 1,
-      alive: true,
-      engaged: false,
-      action: 'idle',
-      actionTimer: 36,
-      attackIndex: startAttack,
-      invulnTicks: 0,
-      hitFlashTicks: 0,
-      grounded: true,
-      arenaMinX: toFP(1874),
-      arenaMaxX: toFP(2688),
-      floorY: toFP(floorY),
-      targetX: toFP(2200),
-      gearAngle: 0,
-      crateRespawnTimer: 0,
-      nearMissCd: 0,
-      nextProjId: 9000,
-      shotsRemaining: 0,
-      warden: false,
-      engageX: toFP(1858),
-    };
+    if (scenario === 8) {
+      boss = createTitan(nextId++, startAttack);
+    } else {
+      // The first vault ends at the bridge. The Titan takes over after the Warden falls.
+      boss = {
+        ...createWarden(nextId++, startAttack),
+        x: toFP(1050), targetX: toFP(880), hp: 12, maxHp: 12,
+        arenaMinX: toFP(470), arenaMaxX: toFP(1260), engageX: toFP(450),
+      };
+    }
 
     // Sealed goal gate behind the boss — unlocks when Colossus is defeated!
     goal = { x: toFP(2722), y: toFP(floorY - 84), w: toFP(46), h: toFP(84) };
     addSolid(2792, 60, 28, 480);
+  } else if (scenario === 12) {
+    // Generate only the current room. Keep every landing within jump range
+    // and leave a clear run-up before the gate, even at maximum difficulty.
+    const tier = Math.min(6, room - 1);
+    const islands = 3 + Math.floor(tier / 2);
+    player = makePlayer(72, 380);
+    addSolid(0, 60, 28, 480);
+    addSolid(0, 410, 400, 130);
+    addDrone(275, 410, 208, 355, rand(320, 410));
+    addShard(155, 380);
+    let edge = 400;
+    let floor = 410;
+    for (let i = 0; i < islands; i++) {
+      const gap = rand(55, 98) + tier * 6;
+      const x = edge + gap;
+      const width = rand(290, 390);
+      const y = rand(Math.max(330, floor - 38), Math.min(435, floor + 46));
+      const mid = x + (width >> 1);
+      addShard(edge + (gap >> 1), Math.min(y, floor) - 74, 150, i % 2 === 0);
+      addSolid(x, y, width, 540 - y);
+      addShard(mid, y - 94, 125);
+      const kind = rand(0, 4);
+      if (kind === 0) {
+        addSpike(mid - 20, y, 40 + tier * 3);
+      } else if (kind === 1) {
+        addSaw(mid, y - 52, 'y', 35, 6 + tier, rand(0, 1023), 26);
+      } else if (kind === 2) {
+        addLaser(mid, 154, y - 154, 145, 34 + tier * 4, 30, rand(0, 144));
+        addSolid(mid - 17, 92, 34, 62);
+      } else {
+        addDrone(mid, y, x + 80, x + width - 78, rand(340, 414) + tier * 16);
+        if (kind === 4) addCrate(x + 56, y);
+      }
+      if (rand(0, 1)) {
+        addOneway(mid - 60, y - 110, 120);
+        addShard(mid, y - 145, 175);
+      }
+      edge = x + width;
+      floor = y;
+    }
+    const exit = edge + 76;
+    addSolid(exit, floor, 268, 540 - floor);
+    goal = { x: toFP(exit + 186), y: toFP(floor - 84), w: toFP(46), h: toFP(84) };
+    // A player sailing over the arch lands in the gate even with Right held.
+    levelW = exit + 268;
+    addSolid(levelW - 28, -256, 28, 796);
   } else if (scenario === 1) {
     // PHY-04: Coyote time, variable jump height & jump buffer fixture
     levelW = 960;
@@ -794,7 +915,7 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0): SimS
     player = makePlayer(150, 360);
     goal = { x: toFP(820), y: toFP(306), w: toFP(40), h: toFP(84) };
   } else if (scenario === 9) {
-    // scenario === 9 (SLK-13): Silksong Needle Slash + Thorn Pogo + Silk Bind fixture
+    // scenario === 9 (SLK-13): Silksong Needle Slash + Thorn Pogo + Silk Regen fixture
     levelW = 960;
     addSolid(0, 410, 880, 130);
     addSpike(240, 410, 120, 16);
@@ -865,43 +986,7 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0): SimS
     goal = { x: toFP(2818), y: toFP(arenaY - 84), w: toFP(46), h: toFP(84) };
     addSolid(2920, 60, 28, 480);
 
-    // Warden Monster: Spore Warden — volley-only parryable attacks, 20 HP
-    const bw = 74;
-    const bh = 80;
-    boss = {
-      id: nextId++,
-      name: 'SPORE WARDEN',
-      x: toFP(2380),
-      y: toFP(arenaY - bh),
-      w: toFP(bw),
-      h: toFP(bh),
-      vx: 0,
-      vy: 0,
-      facing: -1,
-      hp: 20,
-      maxHp: 20,
-      phase: 1,
-      alive: true,
-      engaged: false,
-      action: 'idle',
-      actionTimer: 54,
-      attackIndex: rand(0, 1),
-      invulnTicks: 0,
-      hitFlashTicks: 0,
-      grounded: true,
-      arenaMinX: toFP(1880),
-      arenaMaxX: toFP(2720),
-      floorY: toFP(arenaY),
-      targetX: toFP(2280),
-      gearAngle: 0,
-      crateRespawnTimer: 0,
-      nearMissCd: 0,
-      nextProjId: 9000,
-      shotsRemaining: 0,
-      warden: true,
-      engageX: toFP(1808),
-    };
-
+    boss = createWarden(nextId++, rand(0, 1));
     player = makePlayer(72, 380);
   }
 
@@ -919,7 +1004,7 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0): SimS
     multiplier: 1,
     comboTimer: 0,
     maxCombo: 1,
-    sector: 1,
+    sector: scenario === 12 ? room : 1,
     maxX: player.x,
     kills: 0,
     crateKills: 0,
@@ -943,7 +1028,7 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0): SimS
     stylePulseTicks: 0,
     comboActiveTicks: 0,
     lastHitTick: -1,
-    styleLastWeapon: 0,
+    styleLastSkill: 0,
     styleLastAttack: -1,
     styleSameCount: 0,
     styleHistory: [-1, -1, -1],

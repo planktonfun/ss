@@ -15,7 +15,6 @@ import {
   RotateCcw,
   ShieldCheck,
   Sparkles,
-  Sword,
   Trophy,
   Volume2,
   VolumeX,
@@ -23,6 +22,7 @@ import {
 } from 'lucide-react';
 import { QaDrawer } from './components/QaDrawer';
 import { PLAYBACK_SPEEDS, PlaybackSpeed, ReplayDock } from './components/ReplayDock';
+import { SkillBar, SkillIcon, SKILL_HINTS } from './components/SkillBar';
 import { ScoresModal } from './components/ScoresModal';
 import { soundEngine } from './game/audio';
 import { computeBotInput } from './game/bot';
@@ -42,7 +42,9 @@ import {
   ReplayPlayer,
   ReplayTape,
   RunRecorder,
+  SSS_STEPS,
   buildBotTape,
+  buildSkillDemo,
   decodeTapeToken,
   encodeTapeToken,
 } from './game/replay';
@@ -73,11 +75,14 @@ import {
   INPUT_JUMP,
   INPUT_LEFT,
   INPUT_RIGHT,
-  INPUT_SLASH,
+  INPUT_USE,
   INPUT_UP,
-  INPUT_WEAPON_HAMMER,
-  INPUT_WEAPON_NEEDLE,
-  INPUT_WEAPON_WHIP,
+  Skill,
+  SKILL_COLORS,
+  SKILL_COUNT,
+  SKILL_INPUTS,
+  SKILL_NAMES,
+  SkillId,
   ScenarioId,
   SimState,
   VIEW_H,
@@ -103,7 +108,7 @@ interface HudSnapshot {
   totalShards: number;
   hashHex: string;
   dashReady: boolean;
-  weapon: number;
+  skill: SkillId;
   styleHudVisible: boolean;
   styleGauge: number;
   styleRank: number;
@@ -150,6 +155,11 @@ function makeFreshSeed(prev: number): number {
   return 1000 + mixed;
 }
 
+function randomLoomSeed(previous: number): number {
+  const roll = 1000 + crypto.getRandomValues(new Uint32Array(1))[0] % 998999;
+  return roll === previous ? (roll === 999998 ? 1000 : roll + 1) : roll;
+}
+
 function toHud(state: SimState, hash: number): HudSnapshot {
   return {
     tick: state.tick,
@@ -168,7 +178,7 @@ function toHud(state: SimState, hash: number): HudSnapshot {
     totalShards: state.totalShards,
     hashHex: formatShortHash(hash),
     dashReady: state.player.dashCooldown === 0 && (state.player.grounded || state.player.airDashReady),
-    weapon: state.player.weapon,
+    skill: state.player.skill,
     styleHudVisible: isStyleHudVisible(state),
     styleGauge: state.styleGauge,
     styleRank: state.styleRank,
@@ -179,12 +189,13 @@ function toHud(state: SimState, hash: number): HudSnapshot {
 
 export function App() {
   const [selectedLevel, setSelectedLevel] = useState<CourseId>(0);
+  const [startingSkill, setStartingSkill] = useState<SkillId>(Skill.Stab);
   // Golden deterministic bot benchmark tape computed from real engine
   const benchmarkTape = useMemo(
     () =>
       buildBotTape(
         4821,
-        selectedLevel === 8 || selectedLevel === 10 ? 3200 : 2200,
+        selectedLevel >= 8 ? 3200 : 2200,
         `${getCourse(selectedLevel).name.toUpperCase()} · 4821`,
         'bot',
         selectedLevel
@@ -269,13 +280,19 @@ export function App() {
     jump: false,
     dash: false,
     slash: false,
-    bind: false,
   });
+  const skillPointerRef = useRef<number | null>(null);
+  const practiceReadyRef = useRef(false);
   const jumpLatchRef = useRef(false);
   const dashLatchRef = useRef(false);
   const slashLatchRef = useRef(false);
   const bindLatchRef = useRef(false);
-  const weaponSwitchLatchRef = useRef<-1 | 0 | 1 | 2>(-1);
+  const skillSwitchLatchRef = useRef<SkillId | null>(null);
+
+  const cycleSkill = useCallback((dir: number) => {
+    const current = skillSwitchLatchRef.current ?? currStateRef.current.player.skill;
+    skillSwitchLatchRef.current = ((current + dir + SKILL_COUNT) % SKILL_COUNT) as SkillId;
+  }, []);
 
   useEffect(() => {
     modeRef.current = mode;
@@ -309,12 +326,14 @@ export function App() {
       bind: false,
       lastH: 0,
     };
-    touchRef.current = { left: false, right: false, jump: false, dash: false, slash: false, bind: false };
+    touchRef.current = { left: false, right: false, jump: false, dash: false, slash: false };
+    skillPointerRef.current = null;
+    practiceReadyRef.current = false;
     jumpLatchRef.current = false;
     dashLatchRef.current = false;
     slashLatchRef.current = false;
     bindLatchRef.current = false;
-    weaponSwitchLatchRef.current = -1;
+    skillSwitchLatchRef.current = null;
   }, []);
 
   const syncHudNow = useCallback(() => {
@@ -358,10 +377,13 @@ export function App() {
   }, [selectedLevel]);
 
   const startNewRun = useCallback(
-    (seed: number, course: CourseId = selectedLevel) => {
+    (requestedSeed: number, course: CourseId = selectedLevel) => {
+      // Roll only on a new playthrough. Replay and takeover keep the recorded seed.
+      const seed = course === 12 ? randomLoomSeed(selectedSeed) : requestedSeed;
       soundEngine.unlock();
       soundEngine.playClick();
       clearInputs();
+      skillSwitchLatchRef.current = startingSkill;
       const fresh = createInitialState(seed, course);
       prevStateRef.current = cloneState(fresh);
       currStateRef.current = fresh;
@@ -381,7 +403,7 @@ export function App() {
       modeRef.current = 'playing';
       setHud(toHud(fresh, liveHashRef.current));
     },
-    [clearInputs, selectedLevel]
+    [clearInputs, selectedLevel, selectedSeed, startingSkill]
   );
 
   const goToTitle = useCallback(() => {
@@ -400,7 +422,7 @@ export function App() {
   const enterReplay = useCallback(
     (
       tape: ReplayTape,
-      opts?: { returnTo?: GameMode; closeQa?: boolean; startReel?: boolean; clutchIndex?: number }
+      opts?: { returnTo?: GameMode; closeQa?: boolean; speed?: PlaybackSpeed; startReel?: boolean; clutchIndex?: number }
     ) => {
       soundEngine.unlock();
       soundEngine.playClick();
@@ -414,7 +436,7 @@ export function App() {
       const player = new ReplayPlayer(tape);
       replayRef.current = player;
       replayPlayingRef.current = true;
-      replaySpeedRef.current = isCourseId(tape.scenario) ? 1 : 0.5;
+      replaySpeedRef.current = opts?.speed ?? (isCourseId(tape.scenario) ? 1 : 0.5);
 
       const wantReel = !!opts?.startReel && tape.clutchMoments.length > 0;
       const startIdx =
@@ -641,6 +663,14 @@ export function App() {
     fxRef.current.bannerSub = 'LIVE CONTROL ACTIVE';
     fxRef.current.bannerColor = '#FF4D1A';
     fxRef.current.bannerLife = 1.35;
+    const step = rp.tape.source === 'lesson' && SSS_STEPS.find(item => item.tick - 1 === rp.cursor);
+    if (step) {
+      // Pause on the exact frame before the move. The player's first input
+      // starts the branch and is recorded in the same way as a live switch.
+      practiceReadyRef.current = true;
+      skillSwitchLatchRef.current = step.skill;
+      fxRef.current.bannerLife = 0;
+    }
     syncHudNow();
   }, [clearInputs, syncHudNow]);
 
@@ -822,18 +852,17 @@ export function App() {
       mask |= INPUT_DASH;
       dashLatchRef.current = false;
     }
-    if (k.slash || t.slash || slashLatchRef.current) {
-      mask |= INPUT_SLASH;
+    if (k.slash || t.slash || skillPointerRef.current !== null || slashLatchRef.current) {
+      mask |= INPUT_USE;
       slashLatchRef.current = false;
     }
-    if (k.bind || t.bind || bindLatchRef.current) {
+    if (k.bind || bindLatchRef.current) {
       mask |= INPUT_BIND;
       bindLatchRef.current = false;
     }
-    if (weaponSwitchLatchRef.current >= 0) {
-      const weapon = weaponSwitchLatchRef.current;
-      mask |= weapon === 0 ? INPUT_WEAPON_NEEDLE : weapon === 1 ? INPUT_WEAPON_WHIP : INPUT_WEAPON_HAMMER;
-      weaponSwitchLatchRef.current = -1;
+    if (skillSwitchLatchRef.current !== null) {
+      mask |= SKILL_INPUTS[skillSwitchLatchRef.current];
+      skillSwitchLatchRef.current = null;
     }
     return mask;
   }, []);
@@ -914,6 +943,19 @@ export function App() {
         return;
       }
 
+      if (qaOpen || scoresOpen) return;
+      if (!e.repeat && (m === 'start' || m === 'playing')) {
+        const index = /^Digit[1-4]$/.test(code) ? Number(code[5]) - 1 : -1;
+        const cycle = code === 'KeyQ' ? -1 : code === 'KeyE' ? 1 : 0;
+        if (index >= 0 || cycle) {
+          if (m === 'start') {
+            setStartingSkill(id => (index >= 0 ? index : (id + cycle + SKILL_COUNT) % SKILL_COUNT) as SkillId);
+          } else if (cycle) cycleSkill(cycle);
+          else skillSwitchLatchRef.current = index as SkillId;
+          return;
+        }
+      }
+      if (m !== 'playing') return;
       const k = keysRef.current;
       if (code === 'KeyA' || code === 'ArrowLeft') {
         k.left = true;
@@ -934,8 +976,7 @@ export function App() {
         code === 'ShiftLeft' ||
         code === 'ShiftRight' ||
         code === 'KeyX' ||
-        code === 'KeyK' ||
-        code === 'KeyE'
+        code === 'KeyK'
       ) {
         if (!k.dash && !e.repeat) dashLatchRef.current = true;
         k.dash = true;
@@ -945,16 +986,6 @@ export function App() {
       } else if (code === 'KeyH' || code === 'KeyC') {
         if (!k.bind && !e.repeat) bindLatchRef.current = true;
         k.bind = true;
-      } else if (code === 'Digit1' && !e.repeat) {
-        weaponSwitchLatchRef.current = 0;
-      } else if (code === 'Digit2' && !e.repeat) {
-        weaponSwitchLatchRef.current = 1;
-      } else if (code === 'Digit3' && !e.repeat) {
-        weaponSwitchLatchRef.current = 2;
-      } else if (code === 'KeyQ' && !e.repeat) {
-        weaponSwitchLatchRef.current = ((currStateRef.current.player.weapon + 2) % 3) as 0 | 1 | 2;
-      } else if (code === 'KeyE' && !e.repeat) {
-        weaponSwitchLatchRef.current = ((currStateRef.current.player.weapon + 1) % 3) as 0 | 1 | 2;
       }
     };
 
@@ -978,8 +1009,7 @@ export function App() {
         code === 'ShiftLeft' ||
         code === 'ShiftRight' ||
         code === 'KeyX' ||
-        code === 'KeyK' ||
-        code === 'KeyE'
+        code === 'KeyK'
       ) {
         k.dash = false;
       } else if (code === 'KeyJ' || code === 'KeyZ' || code === 'KeyF') {
@@ -1007,6 +1037,7 @@ export function App() {
     };
   }, [
     clearInputs,
+    cycleSkill,
     exitReplay,
     handleReplaySpeed,
     handleReplayStep,
@@ -1097,6 +1128,13 @@ export function App() {
           stepped += 1;
           const curr = currStateRef.current;
           prevStateRef.current = cloneState(curr);
+          if (practiceReadyRef.current) {
+            if (!(slashLatchRef.current || bindLatchRef.current || dashLatchRef.current || jumpLatchRef.current)) {
+              acc = 0;
+              break;
+            }
+            practiceReadyRef.current = false;
+          }
           const mask = sampleInput();
           const events = stepSimulationInPlace(curr, mask, true);
           recorderRef.current.recordTick(mask, curr, events);
@@ -1263,6 +1301,7 @@ export function App() {
     return () => cancelAnimationFrame(rafId);
   }, [resetAttract, sampleInput, syncReplayUiNow]);
 
+  const activeSkill = practiceReadyRef.current ? skillSwitchLatchRef.current ?? hud.skill : hud.skill;
   const qaPassed = qaResults.filter((r) => r.status === 'pass').length;
   const qaFailed = qaResults.filter((r) => r.status === 'fail').length;
   const qaAnyDone = qaPassed + qaFailed > 0;
@@ -1278,10 +1317,11 @@ export function App() {
           <button
             type="button"
             onClick={goToTitle}
+            aria-label="SILKWEAVE home"
             className="flex shrink-0 items-center gap-2 rounded py-1 transition hover:opacity-85"
           >
             <span className="h-3.5 w-3.5 rounded-[2px] bg-[#D93848] shadow-[0_0_10px_rgba(217,56,72,0.55)]" />
-            <span className="text-sm font-bold tracking-[0.16em] text-[#F4F2EA]">SILKWEAVE</span>
+            <span className={`text-sm font-bold tracking-[0.16em] text-[#F4F2EA] ${mode !== 'start' ? 'max-sm:hidden' : ''}`}>SILKWEAVE</span>
           </button>
 
           {mode !== 'start' && (
@@ -1345,9 +1385,10 @@ export function App() {
 
               <div
                 className="hidden rounded border border-white/15 bg-black/30 px-2 py-0.5 font-mono-tech text-[10px] font-bold text-emerald-100 sm:block"
-                title="Hot-swap weapons with Q/E or 1/2/3"
+                title={SKILL_HINTS[activeSkill]}
+                style={{ color: SKILL_COLORS[activeSkill] }}
               >
-                {hud.weapon === 0 ? 'NEEDLE' : hud.weapon === 1 ? 'THREAD-WHIP' : 'BONE-HAMMER'}
+                {SKILL_NAMES[activeSkill]}
               </div>
 
               <div className="flex items-center gap-1" aria-label={`Masks ${hud.hp} of ${hud.maxHp}`}>
@@ -1362,14 +1403,14 @@ export function App() {
                   />
                 ))}
                 <span
-                  className={`ml-1.5 rounded border px-1.5 py-[1px] font-mono-tech text-[9.5px] font-bold ${
+                  className={`ml-1.5 whitespace-nowrap rounded border px-1.5 max-sm:hidden py-[1px] font-mono-tech text-[9.5px] font-bold ${
                     hud.silk >= BIND_COST && hud.hp < hud.maxHp
                       ? 'border-emerald-300/70 bg-emerald-400/20 text-emerald-200'
                       : 'border-white/15 bg-black/30 text-white/75'
                   }`}
-                  title="Silk Spool charge (4 Silk = Bind +1 Mask)"
+                  title="Spend 4 Silk with Regen to heal one life"
                 >
-                  SLK {hud.silk}/{hud.maxSilk}
+                  SILK {hud.silk}/{hud.maxSilk}
                 </span>
               </div>
             </>
@@ -1465,16 +1506,28 @@ export function App() {
                 setHasTouchCap(true);
               } else if (e.button === 0 && modeRef.current === 'playing') {
                 soundEngine.unlock();
+                e.currentTarget.setPointerCapture(e.pointerId);
                 slashLatchRef.current = true;
+                touchRef.current.slash = true;
               }
+            }}
+            onLostPointerCapture={(e) => {
+              if (e.pointerType !== 'touch') touchRef.current.slash = false;
             }}
             className="block touch-none rounded-lg shadow-[0_24px_64px_rgba(0,0,0,0.68)]"
           />
 
+          {mode === 'playing' && practiceReadyRef.current && (
+            <div className="pointer-events-none absolute top-[18%] rounded-lg border bg-black/90 px-4 py-2 text-center font-mono-tech text-xs font-bold"
+              style={{ color: SKILL_COLORS[activeSkill] }}>
+              {hasTouchCap ? 'HOLD' : 'HOLD J'} · {SKILL_NAMES[activeSkill]} TO START
+            </div>
+          )}
+
           {/* Tactile touch controls on mobile / coarse-pointer devices */}
           {hasTouchCap && mode === 'playing' && (
             <>
-              <div className="fixed bottom-5 left-4 z-20 flex items-center gap-2.5">
+              <div className="touch-pad fixed bottom-5 left-4 z-20 flex items-center gap-2.5 max-sm:left-2 max-sm:gap-1 max-sm:[&>button]:size-[15vw]">
                 <button
                   type="button"
                   aria-label="Move Left"
@@ -1521,48 +1574,14 @@ export function App() {
                 </button>
               </div>
 
-              <div className="fixed bottom-5 right-4 z-20 flex items-end gap-2">
+              <div className="touch-pad fixed bottom-5 right-4 z-20 flex items-end gap-2 max-sm:right-2 max-sm:gap-1 max-sm:[&>button]:size-[15vw]">
                 <button
                   type="button"
-                  aria-label="Swap Weapon"
+                  aria-label={activeSkill === Skill.Swing ? 'Hold to swing' : 'Use ' + SKILL_NAMES[activeSkill]}
                   onPointerDown={(e) => {
                     e.preventDefault();
                     soundEngine.unlock();
-                    weaponSwitchLatchRef.current = ((currStateRef.current.player.weapon + 1) % 3) as 0 | 1 | 2;
-                  }}
-                  className="flex h-14 w-14 touch-none flex-col items-center justify-center rounded-full border-2 border-amber-200/80 bg-[#3B2A16]/90 text-[9px] font-bold text-amber-100 shadow-xl active:scale-90"
-                >
-                  <span className="font-mono-tech text-[11px] leading-none">{hud.weapon === 0 ? 'NDL' : hud.weapon === 1 ? 'WHP' : 'HMR'}</span>
-                  <span>SWAP</span>
-                </button>
-                {hud.silk >= BIND_COST && hud.hp < hud.maxHp && (
-                  <button
-                    type="button"
-                    aria-label="Bind Heal"
-                    onPointerDown={(e) => {
-                      e.preventDefault();
-                      soundEngine.unlock();
-                      bindLatchRef.current = true;
-                      touchRef.current.bind = true;
-                    }}
-                    onPointerUp={() => {
-                      touchRef.current.bind = false;
-                    }}
-                    onPointerCancel={() => {
-                      touchRef.current.bind = false;
-                    }}
-                    className="flex h-14 w-14 touch-none flex-col items-center justify-center rounded-full border-2 border-[#F4F2EA] bg-[#166534]/90 text-[9px] font-bold text-white shadow-xl active:scale-90"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    <span>BIND</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  aria-label="Needle Slash"
-                  onPointerDown={(e) => {
-                    e.preventDefault();
-                    soundEngine.unlock();
+                    e.currentTarget.setPointerCapture(e.pointerId);
                     slashLatchRef.current = true;
                     touchRef.current.slash = true;
                   }}
@@ -1572,10 +1591,12 @@ export function App() {
                   onPointerCancel={() => {
                     touchRef.current.slash = false;
                   }}
-                  className="flex h-15 w-15 touch-none flex-col items-center justify-center rounded-full border-2 border-[#F4F2EA]/85 bg-[#1B2A22]/90 text-[9.5px] font-bold text-[#F4F2EA] shadow-xl active:scale-90"
+                  onLostPointerCapture={() => { touchRef.current.slash = false; }}
+                  className="flex h-15 w-15 touch-none flex-col items-center justify-center rounded-full border-2 bg-[#101C15]/95 text-[9.5px] font-bold shadow-xl active:scale-90"
+                  style={{ color: SKILL_COLORS[activeSkill], borderColor: SKILL_COLORS[activeSkill] }}
                 >
-                  <Sword className="h-4 w-4" />
-                  <span>SLASH</span>
+                  <SkillIcon skill={activeSkill} />
+                  <span>{SKILL_NAMES[activeSkill]}</span>
                 </button>
                 <button
                   type="button"
@@ -1628,26 +1649,31 @@ export function App() {
           {/* START OVERLAY hovering over live autopilot 2D platformer */}
           {mode === 'start' && (
             <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-4">
-              <div className="animate-modal-pop thin-scroll pointer-events-auto max-h-[calc(100dvh-68px)] w-full max-w-[520px] overflow-y-auto rounded-2xl border border-emerald-400/20 bg-[#0D1A12]/90 px-5 py-4 text-center shadow-[0_28px_72px_rgba(4,12,7,0.72)] backdrop-blur-md sm:px-6 sm:py-5">
-                <div className="mb-1.5 inline-flex items-center gap-1.5 rounded-full border border-emerald-300/20 bg-black/30 px-2.5 py-0.5 font-mono-tech text-[10px] font-semibold tracking-wider text-emerald-200/80">
+              <div className="start-panel animate-modal-pop thin-scroll pointer-events-auto max-h-[calc(100dvh-68px)] w-full max-w-[520px] overflow-y-auto rounded-2xl border border-emerald-400/20 bg-[#0D1A12]/90 px-5 py-4 text-center shadow-[0_28px_72px_rgba(4,12,7,0.72)] backdrop-blur-md sm:px-6 sm:py-5">
+                <div className="mb-1.5 inline-flex [@media(max-height:500px)]:hidden items-center gap-1.5 rounded-full border border-emerald-300/20 bg-black/30 px-2.5 py-0.5 font-mono-tech text-[10px] font-semibold tracking-wider text-emerald-200/80">
                   <span className="h-1.5 w-1.5 rounded-full bg-[#D93848]" />
-                  <span>MOSS GROTTO · 60HZ Q24.8</span>
+                  <span>NEEDLE + SILK</span>
                 </div>
 
-                <h1 className="font-display text-4xl font-bold tracking-[0.16em] text-[#F4F2EA] sm:text-[42px]">
+                <h1 className="font-display text-4xl font-bold tracking-[0.16em] text-[#F4F2EA] sm:text-[42px] [@media(max-height:500px)]:text-xl">
                   SILKWEAVE
                 </h1>
 
-                <p className="mt-1 text-xs font-medium text-emerald-100/70">
-                  Needle slash, thorn pogo, Bind Silk masks &amp; slow-mo clutch replays.
+                <p className="menu-subtitle mt-1 text-xs font-medium text-emerald-100/80">
+                  {hasTouchCap ? 'Tap a skill to use it. Hold Swing to stay on the thread.'
+                    : 'Choose with 1–4. Hold J and switch skills to chain attacks.'}
+                </p>
+                <SkillBar selected={startingSkill} onSelect={setStartingSkill} />
+                <p className="mt-2 text-[11px] font-medium" style={{ color: SKILL_COLORS[startingSkill] }}>
+                  {SKILL_HINTS[startingSkill]}
                 </p>
 
-                <div className="mt-4 text-left">
+                <div className="mt-4 text-left [@media(max-height:500px)]:mt-1">
                   <div className="mb-1.5 flex items-center justify-between font-mono-tech text-[9px] font-semibold tracking-[0.16em] text-emerald-200/55">
                     <span>SELECT COURSE</span>
                     <span style={{ color: getCourse(selectedLevel).accent }}>{getCourse(selectedLevel).difficulty} · {getCourse(selectedLevel).plates} MASKS</span>
                   </div>
-                  <div className="grid grid-cols-6 gap-1 rounded-lg border border-white/12 bg-[#14171C] p-1" role="group" aria-label="Select course difficulty">
+                  <div className="course-selector grid grid-cols-4 gap-1 rounded-lg border border-white/12 bg-[#14171C] p-1" role="group" aria-label="Select course difficulty">
                     {COURSES.map((course) => (
                       <button
                         key={course.id}
@@ -1656,20 +1682,20 @@ export function App() {
                         onClick={() => {
                           soundEngine.playClick();
                           setSelectedLevel(course.id);
-                          resetAttract(selectedSeed, course.id);
+                          resetAttract(course.id === 12 ? randomLoomSeed(selectedSeed) : selectedSeed, course.id);
                         }}
-                        className={`flex min-w-0 flex-col items-center rounded px-1 py-2 transition active:scale-95 ${selectedLevel === course.id ? 'bg-[#30343B] text-white shadow-sm' : 'text-white/55 hover:bg-white/7 hover:text-white'}`}
+                        className={`flex min-w-0 flex-col items-center rounded px-1 py-1.5 transition active:scale-95 ${selectedLevel === course.id ? 'bg-[#30343B] text-white shadow-sm' : 'text-white/55 hover:bg-white/7 hover:text-white'}`}
                         style={selectedLevel === course.id ? { boxShadow: `inset 0 -2px ${course.accent}` } : undefined}
                       >
                         <span className="font-mono-tech text-[9px] font-bold tracking-wider" style={selectedLevel === course.id ? { color: course.accent } : undefined}>LV {course.number}</span>
-                        <span className="mt-0.5 w-full truncate text-center text-[9.5px] font-bold sm:text-[10.5px]">{course.name}</span>
+                        <span className="course-name mt-0.5 text-center text-[9.5px] font-bold sm:text-[10.5px]">{course.name}</span>
                       </button>
                     ))}
                   </div>
-                  <p className="mt-2 min-h-4 text-center font-mono-tech text-[10px] text-white/55">{getCourse(selectedLevel).description}</p>
+                  <p className="course-description mt-2 min-h-4 text-center font-mono-tech text-[10px] text-white/55">{getCourse(selectedLevel).description}</p>
                 </div>
 
-                <div className="mt-3 flex gap-2">
+                <div className="mt-3 flex gap-2 [@media(max-height:500px)]:mt-1">
                   <button
                     type="button"
                     onClick={() => startNewRun(selectedSeed)}
@@ -1679,17 +1705,15 @@ export function App() {
                     <span>PLAY LEVEL {getCourse(selectedLevel).number}</span>
                   </button>
 
-                  {benchmarkTape.clutchMoments.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => enterReplay(benchmarkTape, { startReel: true })}
-                      title="Watch slow-motion Clutch Moments Reel"
-                      className="flex h-11 items-center justify-center gap-1.5 rounded-lg border border-[#E59500]/50 bg-[#E59500]/16 px-3 font-mono-tech text-[11px] font-bold text-[#FFD166] transition hover:bg-[#E59500]/28 active:scale-[0.98]"
-                    >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      <span>REEL ({benchmarkTape.clutchMoments.length})</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => enterReplay(buildSkillDemo(), { speed: 0.5 })}
+                    title="Watch a 16-hit combo at half speed. Take over to try it yourself."
+                    className="flex h-11 items-center justify-center gap-1.5 rounded-lg border border-[#E59500]/50 bg-[#E59500]/16 px-3 font-mono-tech text-[11px] font-bold text-[#FFD166] transition hover:bg-[#E59500]/28 active:scale-[0.98]"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>WATCH SSS</span>
+                  </button>
                 </div>
 
                 <div className="mt-2 grid grid-cols-3 gap-2">
@@ -1701,11 +1725,12 @@ export function App() {
                       setSelectedSeed(next);
                       resetAttract(next);
                     }}
-                    title="Roll deterministic level seed"
+                    disabled={selectedLevel === 12}
+                    title={selectedLevel === 12 ? 'A fresh seed is rolled on every run' : 'Roll deterministic level seed'}
                     className="flex h-9 items-center justify-center gap-1 rounded-lg border border-white/14 bg-white/5 px-2 font-mono-tech text-[10px] font-semibold text-[#F4F0E6] transition hover:bg-white/10 active:scale-95"
                   >
                     <Dices className="h-3.5 w-3.5 text-[#FFD166]" />
-                    <span>{selectedSeed}</span>
+                    <span>{selectedLevel === 12 ? 'RANDOM' : selectedSeed}</span>
                   </button>
 
                   <button
@@ -1730,18 +1755,18 @@ export function App() {
                   </button>
                 </div>
 
-                <div className="mt-3.5 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 border-t border-emerald-300/15 pt-2.5 font-mono-tech text-[9.5px] text-emerald-100/55">
+                <div className="keyboard-guide mt-3.5 flex flex-wrap items-center justify-center gap-x-1.5 gap-y-1 border-t border-emerald-300/15 pt-2.5 font-mono-tech text-[9.5px] text-emerald-100/55">
                   <span>A/D MOVE</span>
                   <span>·</span>
                   <span>SPACE JUMP</span>
                   <span>·</span>
-                  <span>J / CLICK SLASH</span>
+                  <span>J / CLICK SKILL</span>
                   <span>·</span>
-                  <span>Q/E / 1-3 WEAPON</span>
+                  <span>Q/E SWITCH</span>
                   <span>·</span>
-                  <span>S+J POGO</span>
+                  <span>S+J POGO · K DASH</span>
                   <span>·</span>
-                  <span>H BIND</span>
+                  <span>H REGEN</span>
                 </div>
               </div>
             </div>
@@ -1753,7 +1778,7 @@ export function App() {
               <div className="animate-modal-pop w-full max-w-[320px] rounded-2xl border border-white/15 bg-[#1D2128]/95 p-5 text-center shadow-2xl">
                 <h2 className="text-xl font-bold tracking-[0.18em] text-[#F7F3EA]">PAUSED</h2>
                 <p className="mt-1 font-mono-tech text-[10px] text-white/50">
-                  FROZEN @ T-{String(hud.tick).padStart(4, '0')} · ◆{hud.clutchCount} CLUTCH · #{hud.hashHex}
+                  {hud.scenario === 12 && `SEED ${hud.seed} · ROOM ${hud.sector} · `}FROZEN @ T-{String(hud.tick).padStart(4, '0')} · ◆{hud.clutchCount} CLUTCH · #{hud.hashHex}
                 </p>
 
                 <div className="mt-4 space-y-2">
@@ -1773,7 +1798,7 @@ export function App() {
                       className="flex h-9 items-center justify-center gap-1.5 rounded-lg border border-white/14 bg-white/5 text-xs font-semibold text-[#F4F0E6] transition hover:bg-white/12"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
-                      <span>RETRY [R]</span>
+                      <span>{selectedLevel === 12 ? 'NEW RUN [R]' : 'RETRY [R]'}</span>
                     </button>
 
                     <button
@@ -1859,9 +1884,9 @@ export function App() {
                     </div>
                   </div>
                   <div>
-                    <div className="font-mono-tech text-[9px] text-white/40">SECTOR</div>
+                    <div className="font-mono-tech text-[9px] text-white/40">{endInfo.scenario === 12 ? 'ROOM' : 'SECTOR'}</div>
                     <div className="font-mono-tech text-xs font-bold text-teal-300">
-                      0{endInfo.sector}/04
+                      {endInfo.scenario === 12 ? endInfo.sector : `0${endInfo.sector}/04`}
                     </div>
                   </div>
                 </div>
@@ -1911,16 +1936,16 @@ export function App() {
                   </button>
                 </div>
 
-                <div className="mt-3 grid grid-cols-2 gap-2">
+                <div className={`mt-3 grid gap-2 ${endInfo.scenario === 12 ? 'grid-cols-1' : 'grid-cols-2'}`}>
                   <button
                     type="button"
                     onClick={() => startNewRun(endInfo.seed)}
                     className="flex h-10 items-center justify-center gap-1.5 rounded-lg bg-[#FF4D1A] text-xs font-bold tracking-wider text-white shadow-[0_8px_20px_rgba(255,77,26,0.38)] transition hover:bg-[#FF6032]"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
-                    <span>RETRY [R]</span>
+                    <span>{selectedLevel === 12 ? 'NEW RUN [R]' : 'RETRY [R]'}</span>
                   </button>
-                  <button
+                  {endInfo.scenario !== 12 && <button
                     type="button"
                     onClick={() => {
                       const index = COURSES.findIndex((c) => c.id === endInfo.scenario);
@@ -1932,8 +1957,8 @@ export function App() {
                     className="flex h-10 items-center justify-center gap-1.5 rounded-lg bg-[#F4F0E6] text-xs font-bold tracking-wider text-[#1C2026] transition hover:bg-white"
                   >
                     <Play className="h-3.5 w-3.5 fill-current" />
-                    <span>{endInfo.victory && endInfo.scenario !== 10 ? 'NEXT LEVEL' : 'NEW SEED'}</span>
-                  </button>
+                    <span>{endInfo.victory ? 'NEXT LEVEL' : 'NEW SEED'}</span>
+                  </button>}
                 </div>
 
                 <div className="mt-2 grid grid-cols-3 gap-1.5">
@@ -1983,9 +2008,26 @@ export function App() {
           )}
         </div>
 
+        {mode === 'playing' && (
+          <SkillBar
+            selected={activeSkill}
+            onSelect={id => { skillSwitchLatchRef.current = id; }}
+            onCast={(id, pointerId) => {
+              soundEngine.unlock();
+              skillSwitchLatchRef.current = id;
+              skillPointerRef.current = pointerId;
+              slashLatchRef.current = true;
+            }}
+            onRelease={pointerId => {
+              if (skillPointerRef.current === pointerId) skillPointerRef.current = null;
+            }}
+          />
+        )}
+
         {/* Frame-accurate Replay & Clutch Moments dock */}
         {mode === 'replay' && (
           <ReplayDock
+            lesson={activeTape.source === 'lesson'}
             label={replayUi.label}
             tick={replayUi.tick}
             totalTicks={replayUi.totalTicks}
@@ -1995,7 +2037,7 @@ export function App() {
             status={replayUi.status}
             canTakeOver={replayUi.canTakeOver}
             markers={replayUi.markers}
-            clutchMoments={replayUi.clutchMoments}
+            clutchMoments={activeTape.source === 'lesson' ? [] : replayUi.clutchMoments}
             activeClutchId={replayUi.activeClutchId}
             reelActive={replayUi.reelActive}
             copied={copiedToken}
@@ -2023,7 +2065,10 @@ export function App() {
         onRunAll={runAllQa}
         onRunOne={runOneQa}
         onRunSoak={handleRunSoak}
-        onWatchTape={(tape) => enterReplay(tape, { closeQa: window.innerWidth < 1180 })}
+        onWatchTape={(tape, clutchIndex) => enterReplay(tape, {
+          clutchIndex,
+          closeQa: clutchIndex !== undefined || window.innerWidth < 1180,
+        })}
         onWatchImported={(tape) => enterReplay(tape, { closeQa: true })}
       />
 

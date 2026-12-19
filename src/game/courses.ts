@@ -1,4 +1,4 @@
-export type CourseId = 0 | 5 | 6 | 7 | 8 | 10;
+export type CourseId = 0 | 5 | 6 | 7 | 8 | 10 | 11 | 12;
 
 export interface CourseInfo {
   id: CourseId;
@@ -48,7 +48,7 @@ export const COURSES: readonly CourseInfo[] = [
     name: 'Deep Docks',
     difficulty: 'BRUTAL',
     plates: 4,
-    description: 'Relentless thorns and tight Bind windows. Master the Needle.',
+    description: 'Relentless thorns and tight healing windows. Master the Needle.',
     accent: '#D93848',
     sectors: ['BLACK MOSS', 'LIVE BRIAR', 'PLUNGE', 'DEEP DOCKS'],
   },
@@ -72,10 +72,30 @@ export const COURSES: readonly CourseInfo[] = [
     accent: '#FBBF24',
     sectors: ['GAUNTLET', 'SHELLS', 'WARDEN', 'TRIAL'],
   },
+  {
+    id: 11,
+    number: '07',
+    name: 'Twin Vaults',
+    difficulty: '2 BOSSES',
+    plates: 5,
+    description: 'Parry the Spore Warden, then cross the bridge to face the Moss Titan.',
+    accent: '#FB7185',
+    sectors: ['FORECOURT', 'SPORE WARDEN', 'SILK BRIDGE', 'MOSS TITAN'],
+  },
+  {
+    id: 12,
+    number: '08',
+    name: 'Infinite Loom',
+    difficulty: 'ENDLESS',
+    plates: 5,
+    description: 'New seed every run. Cross each gate for 500 points. Keep your Masks and Silk.',
+    accent: '#C4B5FD',
+    sectors: ['LOOM', 'LOOM', 'LOOM', 'LOOM'],
+  },
 ];
 
 export function isCourseId(id: number): id is CourseId {
-  return id === 0 || id === 5 || id === 6 || id === 7 || id === 8 || id === 10;
+  return COURSES.some(course => course.id === id);
 }
 
 export function getCourse(id: number): CourseInfo {
