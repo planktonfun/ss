@@ -1,5 +1,5 @@
 import { fromFP } from './fixed';
-import { BEZEL_LEFT, BEZEL_RIGHT, SimEvent, SimState, Skill, SKILL_COLORS, VIEW_W } from './types';
+import { BEZEL_BOTTOM, BEZEL_LEFT, BEZEL_RIGHT, BEZEL_TOP, SimEvent, SimState, Skill, SKILL_COLORS, VIEW_H, VIEW_W } from './types';
 
 export interface Particle {
   x: number;
@@ -59,6 +59,7 @@ export interface ScarfNode {
 
 export interface FxState {
   camX: number;
+  camY: number;
   camZoom: number;
   shakeX: number;
   shakeY: number;
@@ -82,6 +83,7 @@ export interface FxState {
 
 const MAX_PARTICLES = 220;
 const INNER_W = VIEW_W - BEZEL_LEFT - BEZEL_RIGHT;
+const INNER_H = VIEW_H - BEZEL_TOP - BEZEL_BOTTOM;
 
 export function createFxState(seed = 4821, initialPlayerX = 84, initialPlayerY = 390): FxState {
   const scarf: ScarfNode[] = [];
@@ -90,6 +92,7 @@ export function createFxState(seed = 4821, initialPlayerX = 84, initialPlayerY =
   }
   return {
     camX: 0,
+    camY: 0,
     camZoom: 1,
     shakeX: 0,
     shakeY: 0,
@@ -120,6 +123,15 @@ export function snapCameraToState(fx: FxState, state: SimState): void {
       ? fromFP(state.bosses[0].engageX) - 6
       : px - INNER_W * 0.36;
   fx.camX = Math.max(0, Math.min(maxCam, target));
+  const maxCamY = state.levelH <= 540 ? 0 : Math.max(0, state.levelH - INNER_H);
+  const pyCenter = fromFP(state.player.y + (state.player.h >> 1));
+  const targetY =
+    maxCamY === 0
+      ? 0
+      : state.bosses[0]?.engaged
+        ? fromFP(state.bosses[0].floorY) - INNER_H + 116
+        : pyCenter - INNER_H * 0.56;
+  fx.camY = Math.max(0, Math.min(maxCamY, targetY));
   const py = fromFP(state.player.y) + 10;
   for (let i = 0; i < fx.scarf.length; i++) {
     fx.scarf[i].x = px - state.player.facing * i * 3.5;
@@ -987,6 +999,16 @@ export function stepFx(
         : Math.max(0, Math.min(maxCam, px - INNER_W * (focusX !== undefined ? 0.5 : 0.4)));
   const camRate = 1 - Math.exp(-8.5 * dt);
   fx.camX += (desiredCam - fx.camX) * camRate;
+
+  const maxCamY = state.levelH <= 540 ? 0 : Math.max(0, state.levelH - INNER_H);
+  const pyCenter = fromFP(state.player.y + (state.player.h >> 1));
+  const desiredCamY =
+    maxCamY === 0
+      ? 0
+      : lockBossVault
+        ? Math.max(0, Math.min(maxCamY, fromFP(state.bosses[0].floorY) - INNER_H + 116))
+        : Math.max(0, Math.min(maxCamY, pyCenter - INNER_H * 0.56));
+  fx.camY += (desiredCamY - fx.camY) * camRate;
 
   const zoomRate = 1 - Math.exp(-7 * dt);
   fx.camZoom += (targetZoom - fx.camZoom) * zoomRate;

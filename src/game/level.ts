@@ -1,4 +1,4 @@
-import { buildRoute } from './routes';
+import { buildRoute, pickStartFloor } from './routes';
 import { nextRng, normalizeSeed, rngRange, toFP } from './fixed';
 import {
   BossProjectile,
@@ -7,11 +7,15 @@ import {
   Checkpoint,
   Crate,
   Drone,
+  FLOOR_Y,
   GoalGate,
   Hazard,
+  LEVEL_H,
   LEVEL_W,
   MAX_HP,
   MAX_SILK,
+  MULTI_LEVEL_H,
+  MULTI_PIT_Y,
   PLAYER_H_FP,
   PLAYER_W_FP,
   Platform,
@@ -89,8 +93,7 @@ function makePlayer(xPx: number, yPx: number) {
   };
 }
 
-export function createTitan(id: number, startAttack: number): BossState {
-  const floorY = 424;
+export function createTitan(id: number, startAttack: number, floorY = 424): BossState {
   const bw = 78;
   const bh = 84;
   return {
@@ -128,8 +131,7 @@ export function createTitan(id: number, startAttack: number): BossState {
   };
 }
 
-function createWarden(id: number, startAttack: number): BossState {
-  const arenaY = 424;
+function createWarden(id: number, startAttack: number, arenaY = 424): BossState {
   const bw = 74;
   const bh = 80;
   return {
@@ -467,6 +469,10 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0, room 
 
   let player = makePlayer(84, 380);
   let levelW = LEVEL_W;
+  let levelH = LEVEL_H;
+  let pitY = 568;
+  let startFloor = 1;
+  let goalFloor = 1;
   let goal: GoalGate = { x: toFP(3940), y: toFP(268), w: toFP(44), h: toFP(82) };
   let boss: BossState | null = null;
   const bosses: BossState[] = [];
@@ -476,8 +482,8 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0, room 
   let scenery: Scenery = scenario === 11 ? 'eclipse' : scenario === 10 ? 'orchid' : 'grove';
   const loomBoss = scenario === 12 && room % 5 === 0;
   if (simVersion >= 7 && (scenario === 0 || (scenario >= 5 && scenario <= 8) || scenario === 12)) {
-    player = makePlayer(74, 380);
-    if (scenario === 6 || scenario === 7) player.hp = player.maxHp = 4;
+    levelH = MULTI_LEVEL_H;
+    pitY = MULTI_PIT_Y;
     const route = loomBoss ? null : buildRoute({
       rand, addSolid, addOneway, addCrumble, addMoving, addCrate, addSpring, addDrone,
       addSpike, addSaw, addLaser, addShard, addCheckpoint,
@@ -485,20 +491,49 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0, room 
     if (route) {
       scenery = route.scenery;
       roomName = route.name;
+      startFloor = route.startFloor;
+      goalFloor = route.goalFloor;
+      player = makePlayer(74, FLOOR_Y[startFloor] - 30);
+    } else {
+      startFloor = pickStartFloor(cleanSeed, scenario, room);
+      const bossChoices = [1, 2, 3].filter((f) => f !== startFloor);
+      goalFloor = bossChoices[rand(0, 1)];
+      player = makePlayer(74, FLOOR_Y[startFloor] - 30);
     }
+    if (scenario === 6 || scenario === 7) player.hp = player.maxHp = 4;
+
     if (scenario === 8 || loomBoss) {
-      const entry = route ? route.edge + 164 : 332;
+      let entry = route ? route.edge + 164 : 332;
+      let vaultY = route ? route.floor + 14 : FLOOR_Y[goalFloor] + 14;
       if (route) {
-        addCheckpoint(3, entry - 76, 424);
+        addCheckpoint(3, entry - 76, vaultY);
       } else {
-        addSolid(0, -128, 28, 668);
-        addSolid(0, 424, entry, 116);
-        player = makePlayer(74, 394);
-        addShard(168, 390, 160, true);
+        const startY = FLOOR_Y[startFloor];
+        addSolid(0, -1200, 28, MULTI_LEVEL_H + 1200);
+        addShard(154, startY - 36, 160, true);
+        // Short climb or drop vestibule from random startFloor directly into the boss vault floor
+        if (goalFloor > startFloor) {
+          addSolid(0, startY, 240, startFloor === 1 ? MULTI_LEVEL_H - startY : 24);
+          addSpring(154, startY);
+          addOneway(88, startY - 78, 84);
+          if (goalFloor - startFloor === 2) {
+            addOneway(20, startY - 154, 84);
+            addOneway(100, FLOOR_Y[2] - 42, 88);
+            addSpring(132, FLOOR_Y[2] - 42);
+            addOneway(26, FLOOR_Y[2] - 122, 84);
+          }
+          addSolid(220, vaultY, 32, MULTI_LEVEL_H - vaultY);
+          entry = 330;
+        } else {
+          addSolid(0, startY, 162, 24);
+          addSolid(274, -1200, 34, vaultY - 72 + 1200);
+          addOneway(170, (startY + vaultY) >> 1, 92);
+          entry = 320;
+        }
       }
       levelW = entry + 962;
       const warden = loomBoss && rand(0, 1) === 1;
-      const base = warden ? createWarden(nextId++, 1) : createTitan(nextId++, rand(0, 1));
+      const base = warden ? createWarden(nextId++, 1, vaultY) : createTitan(nextId++, rand(0, 1), vaultY);
       const hp = loomBoss ? Math.min(18, 8 + 2 * Math.floor(room / 5)) : base.maxHp;
       bosses.push({
         ...base, x: toFP(entry + rand(510, 665)), targetX: toFP(entry + 400),
@@ -509,27 +544,27 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0, room 
         roomName = warden ? 'Spore Warden' : 'Moss Titan';
         scenery = warden ? 'orchid' : 'eclipse';
       }
-      addSolid(entry - 110, 424, 1072, 116);
-      if (!loomBoss) addCheckpoint(4, entry + 44, 424);
-      addSpring(entry + 76, 424);
-      addSpring(entry + 754, 424);
-      const height = rand(303, 346);
+      addSolid(entry - 110, vaultY, 1072, MULTI_LEVEL_H - vaultY);
+      if (!loomBoss) addCheckpoint(4, entry + 44, vaultY);
+      addSpring(entry + 76, vaultY);
+      addSpring(entry + 754, vaultY);
+      const height = vaultY - rand(78, 121);
       addOneway(entry + 142, height, 128);
-      addOneway(entry + 602, 644 - height, 128);
-      if (rand(0, 1)) addOneway(entry + 356, 224, 151);
-      else addOneway(entry + rand(287, 435), 255, 134);
-      addShard(entry + 428, 185, 210, true);
-      addCrate(entry + 250, 424);
-      addCrate(entry + 402, 424);
-      goal = { x: toFP(entry + 866), y: toFP(340), w: toFP(46), h: toFP(84) };
+      addOneway(entry + 602, vaultY * 2 - 204 - height, 128);
+      if (rand(0, 1)) addOneway(entry + 356, Math.max(54, vaultY - 200), 151);
+      else addOneway(entry + rand(287, 435), Math.max(66, vaultY - 169), 134);
+      addShard(entry + 428, Math.max(32, vaultY - 239), 210, true);
+      addCrate(entry + 250, vaultY);
+      addCrate(entry + 402, vaultY);
+      goal = { x: toFP(entry + 866), y: toFP(vaultY - 84), w: toFP(46), h: toFP(84) };
     } else if (route) {
-      const exit = route.edge + 70;
+      const exit = route.edge + 56;
       levelW = exit + 268;
-      addSolid(exit, route.floor, 268, 540 - route.floor);
+      addSolid(exit, route.floor, 268, MULTI_LEVEL_H - route.floor);
       goal = { x: toFP(exit + 186), y: toFP(route.floor - 84), w: toFP(46), h: toFP(84) };
       addShard(exit + 92, route.floor - 48, 150);
     }
-    addSolid(levelW - 28, -256, 28, 796);
+    addSolid(levelW - 28, -1200, 140, MULTI_LEVEL_H + 1200);
   } else if (scenario === 0) {
     // TL6 layouts below remain available for saved runs and takeovers.
     // Seeded, verified-reachable 4-sector architectural test course
@@ -1170,6 +1205,10 @@ export function createInitialState(seed: number, scenario: ScenarioId = 0, room 
     rngState: rng,
     scenario,
     levelW,
+    levelH,
+    pitY,
+    startFloor,
+    goalFloor,
     gameOver: 0,
     victory: 0,
     hitstopTicks: 0,

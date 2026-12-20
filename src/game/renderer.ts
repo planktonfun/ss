@@ -2,7 +2,7 @@ import { drawScenery, groundColors } from './scenery';
 import { getCourse, isCourseId } from './courses';
 import { formatShortHash, fromFP } from './fixed';
 import { FxState } from './fx';
-import { SILK_Y, targetSilk } from './silk';
+import { targetSilk } from './silk';
 import { STYLE_THRESHOLDS, getSkillHitbox, isStyleHudVisible } from './sim';
 import {
   Skill,
@@ -20,6 +20,7 @@ import {
   ClutchMoment,
   Crate,
   Drone,
+  FLOOR_Y,
   Hazard,
   JUMP_BUFFER_TICKS,
   Platform,
@@ -122,6 +123,8 @@ function getForestBackdrop(): HTMLCanvasElement {
 function drawMossParallax(
   ctx: CanvasRenderingContext2D,
   camX: number,
+  camY: number,
+  levelH: number,
   scenario: number,
   tick: number
 ): void {
@@ -145,6 +148,10 @@ function drawMossParallax(
     ctx.fillRect(0, 0, INNER_W, INNER_H);
   }
 
+  const pondScreenY = levelH <= 540 ? POND_Y : levelH - 44 - camY;
+  const canopyShiftY = -camY * 0.22;
+  const midShiftY = -camY * 0.38;
+
   // Far parallax soft canopy bush domes & distant stalactite spires (0.14x)
   const farShift = camX * 0.14;
   const farSpan = 340;
@@ -154,24 +161,24 @@ function drawMossParallax(
     // Distant silhouetted spire
     ctx.fillStyle = 'rgba(13, 45, 27, 0.58)';
     ctx.beginPath();
-    ctx.moveTo(x + 148, POND_Y);
-    ctx.quadraticCurveTo(x + 162, 180, x + 174, 62);
-    ctx.quadraticCurveTo(x + 186, 180, x + 204, POND_Y);
+    ctx.moveTo(x + 148, Math.min(INNER_H + 80, pondScreenY));
+    ctx.quadraticCurveTo(x + 162, 180 + canopyShiftY, x + 174, 62 + canopyShiftY);
+    ctx.quadraticCurveTo(x + 186, 180 + canopyShiftY, x + 204, Math.min(INNER_H + 80, pondScreenY));
     ctx.closePath();
     ctx.fill();
 
     // Lush soft distant moss canopy mounds
     ctx.fillStyle = 'rgba(36, 98, 52, 0.42)';
     ctx.beginPath();
-    ctx.arc(x + 80, 125, 76, 0, Math.PI * 2);
-    ctx.arc(x + 150, 98, 88, 0, Math.PI * 2);
-    ctx.arc(x + 235, 134, 72, 0, Math.PI * 2);
+    ctx.arc(x + 80, 125 + canopyShiftY, 76, 0, Math.PI * 2);
+    ctx.arc(x + 150, 98 + canopyShiftY, 88, 0, Math.PI * 2);
+    ctx.arc(x + 235, 134 + canopyShiftY, 72, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.fillStyle = 'rgba(72, 152, 72, 0.22)';
     ctx.beginPath();
-    ctx.arc(x + 150, 82, 54, 0, Math.PI * 2);
-    ctx.arc(x + 280, 178, 62, 0, Math.PI * 2);
+    ctx.arc(x + 150, 82 + canopyShiftY, 54, 0, Math.PI * 2);
+    ctx.arc(x + 280, 178 + canopyShiftY, 62, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.restore();
@@ -187,18 +194,18 @@ function drawMossParallax(
     ctx.lineWidth = 3;
     ctx.beginPath();
     ctx.moveTo(x + 62, 0);
-    ctx.quadraticCurveTo(x + 54, 72, x + 66, 136);
+    ctx.quadraticCurveTo(x + 54, 72 + midShiftY * 0.4, x + 66, 136 + midShiftY * 0.4);
     ctx.moveTo(x + 210, 0);
-    ctx.quadraticCurveTo(x + 224, 58, x + 206, 114);
+    ctx.quadraticCurveTo(x + 224, 58 + midShiftY * 0.4, x + 206, 114 + midShiftY * 0.4);
     ctx.stroke();
 
     // Mossy background column / canopy arch
     ctx.fillStyle = 'rgba(15, 48, 28, 0.65)';
     ctx.beginPath();
     ctx.moveTo(x - 18, 0);
-    ctx.quadraticCurveTo(x + 24, 180, x + 6, POND_Y);
-    ctx.lineTo(x + 48, POND_Y);
-    ctx.quadraticCurveTo(x + 36, 170, x + 66, 0);
+    ctx.quadraticCurveTo(x + 24, 180 + midShiftY, x + 6, Math.min(INNER_H + 80, pondScreenY));
+    ctx.lineTo(x + 48, Math.min(INNER_H + 80, pondScreenY));
+    ctx.quadraticCurveTo(x + 36, 170 + midShiftY, x + 66, 0);
     ctx.closePath();
     ctx.fill();
   }
@@ -208,7 +215,7 @@ function drawMossParallax(
   ctx.save();
   for (let i = 0; i < 24; i++) {
     const px = ((i * 173 + tick * (0.28 + (i % 3) * 0.14) - camX * 0.55) % (INNER_W + 40) + INNER_W + 40) % (INNER_W + 40) - 20;
-    const py = ((i * 97 + Math.sin(tick * 0.03 + i) * 18) % (POND_Y - 30)) + 20;
+    const py = ((i * 97 + Math.sin(tick * 0.03 + i) * 18 - camY * 0.5) % (INNER_H - 30) + INNER_H - 30) % (INNER_H - 30) + 15;
     const alpha = 0.25 + Math.sin(tick * 0.08 + i * 1.7) * 0.2;
     ctx.fillStyle = i % 3 === 0 ? `rgba(217, 249, 157, ${alpha})` : `rgba(167, 243, 208, ${alpha})`;
     ctx.beginPath();
@@ -218,50 +225,52 @@ function drawMossParallax(
   ctx.restore();
 
   // Glowing emerald water surface & inked lily pads along the cavern floor!
-  ctx.save();
-  const waterGrad = ctx.createLinearGradient(0, POND_Y, 0, INNER_H);
-  waterGrad.addColorStop(0, 'rgba(134, 239, 172, 0.55)');
-  waterGrad.addColorStop(0.22, 'rgba(34, 118, 66, 0.72)');
-  waterGrad.addColorStop(1, 'rgba(8, 28, 17, 0.94)');
-  ctx.fillStyle = waterGrad;
-  ctx.fillRect(0, POND_Y, INNER_W, INNER_H - POND_Y);
+  if (pondScreenY < INNER_H) {
+    ctx.save();
+    const waterGrad = ctx.createLinearGradient(0, pondScreenY, 0, INNER_H);
+    waterGrad.addColorStop(0, 'rgba(134, 239, 172, 0.55)');
+    waterGrad.addColorStop(0.22, 'rgba(34, 118, 66, 0.72)');
+    waterGrad.addColorStop(1, 'rgba(8, 28, 17, 0.94)');
+    ctx.fillStyle = waterGrad;
+    ctx.fillRect(0, pondScreenY, INNER_W, INNER_H - pondScreenY);
 
-  // Shimmering horizon waterline
-  ctx.strokeStyle = 'rgba(220, 252, 231, 0.75)';
-  ctx.lineWidth = 1.6;
-  ctx.beginPath();
-  ctx.moveTo(0, POND_Y + 0.5);
-  ctx.lineTo(INNER_W, POND_Y + 0.5);
-  ctx.stroke();
+    // Shimmering horizon waterline
+    ctx.strokeStyle = 'rgba(220, 252, 231, 0.75)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(0, pondScreenY + 0.5);
+    ctx.lineTo(INNER_W, pondScreenY + 0.5);
+    ctx.stroke();
 
-  // Hand-inked lily pads floating on water
-  const lilyShift = camX * 0.85;
-  const lilySpan = 190;
-  const lilyStart = -((lilyShift % lilySpan) + lilySpan) % lilySpan;
-  for (let x = lilyStart - lilySpan; x < INNER_W + lilySpan; x += lilySpan) {
-    for (const [ox, oy, rx, ry] of [
-      [34, 14, 24, 4.2],
-      [112, 24, 34, 5.4],
-      [158, 9, 18, 3.2],
-    ]) {
-      const lx = x + ox;
-      const ly = POND_Y + oy;
-      ctx.fillStyle = '#244A1E';
-      ctx.strokeStyle = '#090D0A';
-      ctx.lineWidth = 1.3;
-      ctx.beginPath();
-      ctx.ellipse(lx, ly, rx, ry, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+    // Hand-inked lily pads floating on water
+    const lilyShift = camX * 0.85;
+    const lilySpan = 190;
+    const lilyStart = -((lilyShift % lilySpan) + lilySpan) % lilySpan;
+    for (let x = lilyStart - lilySpan; x < INNER_W + lilySpan; x += lilySpan) {
+      for (const [ox, oy, rx, ry] of [
+        [34, 14, 24, 4.2],
+        [112, 24, 34, 5.4],
+        [158, 9, 18, 3.2],
+      ]) {
+        const lx = x + ox;
+        const ly = pondScreenY + oy;
+        ctx.fillStyle = '#244A1E';
+        ctx.strokeStyle = '#090D0A';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.ellipse(lx, ly, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
 
-      ctx.strokeStyle = 'rgba(163, 230, 53, 0.5)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.ellipse(lx, ly - 0.6, rx * 0.82, ry * 0.58, 0, Math.PI * 1.1, Math.PI * 1.9);
-      ctx.stroke();
+        ctx.strokeStyle = 'rgba(163, 230, 53, 0.5)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.ellipse(lx, ly - 0.6, rx * 0.82, ry * 0.58, 0, Math.PI * 1.1, Math.PI * 1.9);
+        ctx.stroke();
+      }
     }
+    ctx.restore();
   }
-  ctx.restore();
 }
 
 function drawChitinLeg(
@@ -269,9 +278,10 @@ function drawChitinLeg(
   lx: number,
   topY: number,
   lean: number,
-  alpha = 1
+  alpha = 1,
+  pondWorldY = POND_Y
 ): void {
-  const footY = POND_Y + 26;
+  const footY = pondWorldY + 26;
   const kneeX = lx + lean * 12;
   const kneeY = topY + (footY - topY) * 0.48;
   const tipX = lx + lean * 24;
@@ -416,7 +426,8 @@ function drawPlatform(
   alpha: number,
   tick: number,
   showVectors: boolean,
-  scenery: Scenery
+  scenery: Scenery,
+  levelH: number
 ): void {
   const x = prevPl ? lerp(fromFP(prevPl.x), fromFP(pl.x), alpha) : fromFP(pl.x);
   const y = prevPl ? lerp(fromFP(prevPl.y), fromFP(pl.y), alpha) : fromFP(pl.y);
@@ -538,16 +549,20 @@ function drawPlatform(
 
   // Solid mossy chitin platform — ground decks get iconic giant curved chitin legs reaching into the pond!
   ctx.save();
-  const isGroundDeck = y > 260 && y < 440 && h >= 80 && w >= 120;
+  const pondWorldY = levelH <= 540 ? POND_Y : levelH - 44;
+  const isGroundDeck =
+    levelH > 540
+      ? y + h >= levelH - 4 && h >= 80 && w >= 120
+      : y > 260 && y < 440 && h >= 80 && w >= 120;
   if (isGroundDeck) {
     // Background misty second row of legs
     const legStep = 72;
     for (let lx = x + 38; lx < x + w - 28; lx += legStep) {
-      drawChitinLeg(ctx, lx + 16, y + 10, -0.35, 0.45);
+      drawChitinLeg(ctx, lx + 16, y + 10, -0.35, 0.45, pondWorldY);
     }
     // Foreground dark-inked chitin legs
     for (let lx = x + 34; lx < x + w - 24; lx += legStep) {
-      drawChitinLeg(ctx, lx, y + 8, 0.45, 1);
+      drawChitinLeg(ctx, lx, y + 8, 0.45, 1, pondWorldY);
     }
   }
 
@@ -1190,7 +1205,7 @@ function drawSilkLine(ctx: CanvasRenderingContext2D, state: SimState, cx: number
   const line = p.silkLine ?? targetSilk(state);
   if (!line) return;
   const x = fromFP(line.x);
-  const y = fromFP(SILK_Y);
+  const y = fromFP(line.y);
   const angle = Math.atan2(x - cx, cy - y);
 
   if (p.silkLine) {
@@ -1543,7 +1558,7 @@ function drawPlayer(
   ctx.save();
   ctx.translate(cx, y + h);
   const tilt = cp.silkLine
-    ? Math.atan2(fromFP(cp.silkLine.x) - cx, cy - fromFP(SILK_Y)) * 0.5
+    ? Math.atan2(fromFP(cp.silkLine.x) - cx, cy - fromFP(cp.silkLine.y)) * 0.5
     : dashing
       ? cp.facing * 0.24
       : Math.max(-0.14, Math.min(0.14, fromFP(cp.vx) * 0.024));
@@ -1900,8 +1915,8 @@ export function renderPlatformer(
 
   ctx.translate(INNER_X + fx.shakeX, INNER_Y + fx.shakeY);
 
-  if (curr.scenery === 'grove') drawMossParallax(ctx, fx.camX, curr.scenario, curr.tick);
-  else drawScenery(ctx, curr, fx.camX, INNER_W, INNER_H);
+  if (curr.scenery === 'grove') drawMossParallax(ctx, fx.camX, fx.camY, curr.levelH, curr.scenario, curr.tick);
+  else drawScenery(ctx, curr, fx.camX, INNER_W, INNER_H, fx.camY);
 
   // Camera transform & clutch slow-mo zoom
   const zoom = fx.camZoom;
@@ -1915,7 +1930,7 @@ export function renderPlatformer(
     ctx.scale(zoom, zoom);
     ctx.translate(-zoomCenterX, -zoomCenterY);
   }
-  ctx.translate(-fx.camX, 0);
+  ctx.translate(-fx.camX, -fx.camY);
 
   const prevPlats = new Map<number, Platform>();
   for (let i = 0; i < prev.platforms.length; i++) prevPlats.set(prev.platforms[i].id, prev.platforms[i]);
@@ -1934,16 +1949,17 @@ export function renderPlatformer(
     ctx.fillStyle = 'rgba(220, 252, 231, 0.52)';
     ctx.textAlign = 'center';
     if (curr.tick < 340 && curr.player.skill !== Skill.Swing && curr.scenario !== 12) {
-      ctx.fillText('STAB → SLASH → SWING', 255, 228);
+      const startY = FLOOR_Y[curr.startFloor] || 410;
+      ctx.fillText('STAB → SLASH → SWING', 255, startY - 182);
     }
     if (curr.scenario === 0 && curr.player.skill !== Skill.Swing) {
       const thorns = curr.hazards.find(h => h.kind === 'spike' && fromFP(h.w) > 100);
       if (thorns) ctx.fillText('DOWN + NEEDLE · POGO', fromFP(thorns.x + (thorns.w >> 1)), fromFP(thorns.y) - 66);
     } else if (curr.bosses.length === 2 && curr.bosses[1].alive) {
       ctx.fillStyle = '#F5D0FE';
-      ctx.fillText('PARRY SPORES TO HIT THE WARDEN', fromFP(curr.bosses[1].engageX) + 457, 112);
+      ctx.fillText('PARRY SPORES TO HIT THE WARDEN', fromFP(curr.bosses[1].engageX) + 457, fromFP(curr.bosses[1].floorY) - 312);
     } else if (curr.scenario === 8 && livingBoss) {
-      ctx.fillText('SLASH / POGO CROWN · LAUNCH CRATES (2×)', fromFP(livingBoss.engageX) + 430, 146);
+      ctx.fillText('SLASH / POGO CROWN · LAUNCH CRATES (2×)', fromFP(livingBoss.engageX) + 430, fromFP(livingBoss.floorY) - 278);
     }
     ctx.restore();
   }
@@ -1951,20 +1967,21 @@ export function renderPlatformer(
   // Boss Vault seal barrier
   if (livingBoss?.engaged) {
     const barrierX = fromFP(livingBoss.engageX) - 12;
+    const bFloor = fromFP(livingBoss.floorY);
     ctx.save();
     ctx.strokeStyle = 'rgba(167, 243, 208, 0.65)';
     ctx.lineWidth = 3;
     ctx.setLineDash([8, 6]);
     ctx.beginPath();
-    ctx.moveTo(barrierX, 248);
-    ctx.lineTo(barrierX, 424);
+    ctx.moveTo(barrierX, bFloor - 176);
+    ctx.lineTo(barrierX, bFloor);
     if (curr.simVersion === 6 && curr.scenario === 11 && livingBoss.warden) {
       const exit = fromFP(livingBoss.arenaMaxX) + 60;
       ctx.moveTo(exit, 0);
-      ctx.lineTo(exit, 424);
+      ctx.lineTo(exit, bFloor);
       ctx.fillStyle = '#F0ABFC';
       ctx.font = 'bold 10px monospace';
-      ctx.fillText('SEALED', exit - 44, 234);
+      ctx.fillText('SEALED', exit - 44, bFloor - 190);
     }
     ctx.stroke();
     ctx.setLineDash([]);
@@ -2064,7 +2081,7 @@ export function renderPlatformer(
     const px = fromFP(pl.x);
     const pw = fromFP(pl.w);
     if (px + pw < fx.camX - 90 || px > fx.camX + INNER_W + 90) continue;
-    drawPlatform(ctx, pl, prevPlats.get(pl.id), alpha, curr.tick, opts.showVectors, curr.scenery);
+    drawPlatform(ctx, pl, prevPlats.get(pl.id), alpha, curr.tick, opts.showVectors, curr.scenery, curr.levelH);
   }
 
   // Mossy Spring-Bell Pads
@@ -2347,6 +2364,13 @@ export function renderPlatformer(
       INNER_W - 12,
       10
     );
+  }
+  if (curr.levelH > 540 && opts.mode !== 'start') {
+    const pyFoot = fromFP(curr.player.y + curr.player.h);
+    const curF = pyFoot > 515 ? 1 : pyFoot > 305 ? 2 : 3;
+    const arrow = curr.goalFloor > curF ? '▲' : curr.goalFloor < curF ? '▼' : '→';
+    ctx.fillStyle = 'rgba(167, 243, 208, 0.88)';
+    ctx.fillText(`FL ${curF} ${arrow} DOOR FL ${curr.goalFloor}`, INNER_W - 12, 24);
   }
   ctx.restore();
 

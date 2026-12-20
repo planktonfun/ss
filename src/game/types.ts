@@ -17,6 +17,9 @@ export const LEVEL_H = 540;
 export const LEVEL_W_FP = toFP(LEVEL_W);
 export const LEVEL_H_FP = toFP(LEVEL_H);
 export const PIT_KILL_Y_FP = toFP(568);
+export const MULTI_LEVEL_H = 740;
+export const MULTI_PIT_Y = 768;
+export const FLOOR_Y = [0, 620, 410, 200] as const;
 
 // Canonical 12-bit per-tick deterministic input mask
 export const INPUT_LEFT = 1 << 0;
@@ -92,6 +95,7 @@ export function skillFromInput(mask: number): SkillId | null {
 
 export interface SilkLine {
   readonly x: number;
+  readonly y: number;
   readonly length: number;
   readonly castTick: number;
   readonly comboReady: boolean;
@@ -428,6 +432,10 @@ export interface SimState {
   rngState: number;
   scenario: ScenarioId;
   levelW: number;
+  levelH: number;
+  pitY: number;
+  startFloor: number;
+  goalFloor: number;
   gameOver: number;
   victory: number;
   hitstopTicks: number;

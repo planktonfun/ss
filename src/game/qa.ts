@@ -795,8 +795,15 @@ function runLvl10(): QaTestResult {
   const t0 = performance.now();
   const courses = ([5, 6, 7] as CourseId[]).map((id) => createInitialState(4821, id));
   const gaps = courses.map((s) => {
-    const first = s.platforms.find((p) => p.kind === 'solid' && p.x === 0 && p.y === toFP(410))!;
-    const next = s.platforms.filter((p) => p.kind === 'solid' && p.x > first.x + first.w)
+    const first = s.platforms.find(
+      (p) =>
+        p.kind === 'solid' &&
+        p.x === 0 &&
+        p.y >= s.player.y + s.player.h &&
+        p.y <= s.player.y + s.player.h + toFP(40)
+    )!;
+    const next = s.platforms
+      .filter((p) => p.kind === 'solid' && p.x > first.x + first.w)
       .sort((a, b) => a.x - b.x)[0];
     return next.x - first.x - first.w;
   });
@@ -1617,7 +1624,7 @@ function runTwinVaults(): QaTestResult {
 function runInfiniteLoom(): QaTestResult {
   const spec = QA_SPECS[20];
   const t0 = performance.now();
-  const tape = buildBotTape(4821, 3300, 'QA · INFINITE LOOM', 'qa', 12);
+  const tape = buildBotTape(4821, 3600, 'QA · INFINITE LOOM', 'qa', 12);
   const state = createInitialState(tape.seed, 12);
   const varied = JSON.stringify(state.platforms) !== JSON.stringify(createInitialState(7331, 12).platforms);
   let carried = true;
@@ -1660,13 +1667,24 @@ function runRouteCheck(): QaTestResult {
   let passed = true;
   for (const course of COURSES) {
     const orders = new Set<string>();
+    const startFloors = new Set<number>();
+    let multiFloorOk = true;
+    const isProcedural = course.id === 0 || course.id === 5 || course.id === 6 || course.id === 7 || course.id === 8 || course.id === 12;
     for (let i = 0; i < 16; i++) {
       const s = createInitialState(4821 + i * 137, course.id);
       // Deliberately ignore position, timing and colour changes.
       orders.add(s.platforms.map(p => p.kind).join('/') + ':' + s.hazards.map(h => h.kind).join('/'));
+      if (isProcedural) {
+        startFloors.add(s.startFloor);
+        if (s.levelH <= 540 || s.startFloor === s.goalFloor) multiFloorOk = false;
+      }
     }
-    passed &&= orders.size >= 4;
-    details.push(`${course.name} · ${orders.size} obstacle sequences in 16 seeds`);
+    passed &&= orders.size >= 4 && (!isProcedural || (startFloors.size === 3 && multiFloorOk));
+    details.push(
+      isProcedural
+        ? `${course.name} · ${orders.size} sequences · start floors ${[...startFloors].sort().join('/')}`
+        : `${course.name} · ${orders.size} obstacle sequences in 16 seeds`
+    );
   }
   const s = createInitialState(4821, 12);
   const blooms = s.shards.filter(sh => sh.bloom);

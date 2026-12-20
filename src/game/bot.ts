@@ -44,6 +44,47 @@ function hasGroundAhead(state: SimState, probeX: number, footY: number, maxDropP
   return false;
 }
 
+function findBlockingWallAhead(
+  state: SimState,
+  frontX: number,
+  py: number,
+  footY: number,
+  maxDistPx = 188
+): import('./types').Platform | null {
+  let best: import('./types').Platform | null = null;
+  const maxDist = toFP(maxDistPx);
+  for (let i = 0; i < state.platforms.length; i++) {
+    const pl = state.platforms[i];
+    if (pl.kind !== 'solid' || pl.h < toFP(36)) continue;
+    const dist = pl.x - frontX;
+    if (dist < -toFP(4) || dist > maxDist) continue;
+    if (pl.y < footY - toFP(4) && pl.y + pl.h > py + toFP(4)) {
+      if (!best || pl.x < best.x) best = pl;
+    }
+  }
+  return best;
+}
+
+function findUpperClimbStep(
+  state: SimState,
+  px: number,
+  frontX: number,
+  footY: number,
+  maxRisePx = 124
+): import('./types').Platform | null {
+  const minY = footY - toFP(maxRisePx);
+  const maxY = footY - toFP(26);
+  let best: import('./types').Platform | null = null;
+  for (let i = 0; i < state.platforms.length; i++) {
+    const pl = state.platforms[i];
+    if (pl.kind === 'crumble' && pl.crumbleState === 2) continue;
+    if (pl.y < minY || pl.y > maxY) continue;
+    if (pl.x + pl.w < px - toFP(36) || pl.x > frontX + toFP(110)) continue;
+    if (!best || pl.y > best.y) best = pl;
+  }
+  return best;
+}
+
 function predictSawPos(hz: Hazard, dtTicks: number): [number, number] {
   const ph = (hz.phase + hz.speed * dtTicks) & ANGLE_MASK;
   const off = mulFP(sinFP(ph), hz.amp);
@@ -602,11 +643,23 @@ function silkComboInput(state: SimState): number | null {
   if (p.skill === Skill.Swing) {
     return p.slashBufferTicks > 0 ? INPUT_RIGHT | INPUT_USE : SKILL_INPUTS[Skill.Stab];
   }
-  // Swing past a broken bridge before colliding with the next ledge.
-  if (state.scenario !== 10 && !p.grounded && p.vy > 460 && p.facing > 0 &&
-      p.y > toFP(262) && p.y < toFP(450) && p.vx > 250 && !p.dashTicks && !p.bindTicks &&
+  // Swing past a broken bridge only when genuinely falling into a deep pit (preserve legacy trigger on 540px arenas).
+  const isMulti = state.levelH > 540;
+  const blockedAhead = isMulti && state.platforms.some(
+    (pl) =>
+      pl.kind === 'solid' &&
+      pl.h >= toFP(36) &&
+      pl.x - (p.x + p.w) >= -toFP(2) &&
+      pl.x - (p.x + p.w) <= toFP(10) &&
+      pl.y < p.y + p.h &&
+      pl.y + pl.h > p.y
+  );
+  if (state.scenario !== 10 && !p.grounded && p.vy > (isMulti ? 720 : 460) && p.facing > 0 &&
+      !blockedAhead && (!isMulti || p.onWall === 0) &&
+      p.y > toFP(120) && p.y < toFP(state.levelH - 90) && p.vx > 250 && !p.dashTicks && !p.bindTicks &&
       !p.slashCooldown && !state.bosses.some(b => b.engaged) &&
-      !hasGroundAhead(state, p.x + (p.w >> 1), p.y + p.h, 165) && targetSilk(state)) {
+      (!isMulti || !hasGroundAhead(state, p.x + p.w + toFP(42), p.y + p.h, 110)) &&
+      !hasGroundAhead(state, p.x + (p.w >> 1), p.y + p.h, 235) && targetSilk(state)) {
     return INPUT_RIGHT | INPUT_USE | SKILL_INPUTS[Skill.Swing];
   }
   if (p.dashTicks || p.bindTicks || p.chargedTicks || !state.styleComboHits ||
@@ -624,8 +677,20 @@ function silkComboInput(state: SimState): number | null {
 
 export function computeBotInput(state: SimState): number {
   // Brake over the gate even when a high swing has cleared its arch.
-  if (state.simVersion >= 7 && !state.bosses.length && state.player.x > state.goal.x - toFP(74)) {
-    const delta = state.goal.x + (state.goal.w >> 1) - state.player.x - (state.player.w >> 1);
+  if (
+    state.simVersion >= 7 &&
+    !state.bosses.length &&
+    state.player.x > state.goal.x - toFP(74) &&
+    state.player.y + state.player.h <= state.goal.y + state.goal.h + toFP(90)
+  ) {
+    const p = state.player;
+    const delta = state.goal.x + (state.goal.w >> 1) - p.x - (p.w >> 1);
+    if (p.grounded && p.y + p.h < state.goal.y + toFP(8)) {
+      const support = state.platforms.find((pl) => pl.id === p.supportPlatformId);
+      if (support?.kind === 'oneway' && p.prevJumpHeld === 0) {
+        return (delta > 0 ? INPUT_RIGHT : delta < 0 ? INPUT_LEFT : 0) | INPUT_DOWN | INPUT_JUMP;
+      }
+    }
     return absInt(delta) < toFP(10) ? 0 : delta > 0 ? INPUT_RIGHT : INPUT_LEFT;
   }
   return silkComboInput(state) ?? computeRouteInput(state);
@@ -679,8 +744,10 @@ export function computeRouteInput(state: SimState): number {
     return INPUT_BIND;
   }
 
-  // If boss was just defeated, steer directly into the unlocked Goal Gate (even if overshot right!)
-  if (state.bosses.length && state.bosses.every(b => !b.alive)) return exitArena(state);
+  // If boss was just defeated and we are in the arena, steer directly into the unlocked Goal Gate
+  if (state.bosses.length && state.bosses.every(b => !b.alive) && px >= state.bosses[0].arenaMinX - toFP(24)) {
+    return exitArena(state);
+  }
 
   let mask = INPUT_RIGHT;
 
@@ -825,8 +892,90 @@ export function computeRouteInput(state: SimState): number {
     }
   }
 
-  // 7. Wall-jump off any solid vertical face blocking forward run
-  if (!p.grounded && p.onWall === 1 && canFreshJump) {
+  // 7. Wall-jump / multi-floor ascent & descent shaft navigation
+  const blockingWall = findBlockingWallAhead(state, frontX, py, footY, 195);
+  if (blockingWall) {
+    // A. Is this a climb-DOWN bulkhead (open vertical passage underneath the wall leading to lower floor)?
+    const isOverheadBulkhead =
+      blockingWall.y <= toFP(0) &&
+      blockingWall.y + blockingWall.h < toFP(state.levelH - 120);
+    if (isOverheadBulkhead) {
+      if (p.grounded) {
+        const supportPl = state.platforms.find((pl) => pl.id === p.supportPlatformId);
+        // Drop right through oneway hatch when approaching overhead bulkhead
+        if (supportPl?.kind === 'oneway' && blockingWall.x - frontX < toFP(130) && canFreshJump) {
+          return INPUT_RIGHT | INPUT_DOWN | INPUT_JUMP;
+        }
+      }
+      // Step right down the shaft without jumping or wall-kicking up into the bulkhead!
+      return frontX >= blockingWall.x - toFP(18) ? INPUT_LEFT : INPUT_RIGHT;
+    }
+
+    // B. Climb-UP shaft! Check for a spring pad on the same deck before the wall
+    const climbSpring = state.springs.find(
+      (sp) =>
+        sp.x + sp.w >= px - toFP(16) &&
+        sp.x <= blockingWall.x &&
+        absInt(sp.y + sp.h - footY) < toFP(22)
+    );
+    if (climbSpring) {
+      const spCx = climbSpring.x + (climbSpring.w >> 1);
+      const pCx = px + (p.w >> 1);
+      if (p.grounded && pCx < spCx - toFP(4)) return INPUT_RIGHT;
+      if (p.grounded && pCx > spCx + toFP(4)) return INPUT_LEFT;
+    }
+
+    // C. Climb-UP shelf / platform above!
+    const upperStep = findUpperClimbStep(state, px, frontX, footY, 126);
+    if (upperStep && upperStep.x <= blockingWall.x + toFP(10)) {
+      if (p.grounded && canFreshJump) {
+        if (frontX >= upperStep.x - toFP(8) && px <= upperStep.x + upperStep.w + toFP(4)) {
+          const aim = px + (p.w >> 1) < upperStep.x + (upperStep.w >> 1) ? INPUT_RIGHT : 0;
+          return aim | INPUT_JUMP;
+        }
+      }
+      // Steer back onto elevated landing if we jumped past/into the wall
+      if (!p.grounded && p.onWall === 1 && canFreshJump) {
+        return INPUT_LEFT | INPUT_JUMP;
+      }
+    }
+  }
+
+  // If grounded on an isolated recovery oneway shelf that holds a spring pad, walk onto the spring!
+  if (p.grounded && !hasGroundAhead(state, frontX + toFP(24), footY, 48)) {
+    const supportPl = state.platforms.find((pl) => pl.id === p.supportPlatformId);
+    const recoverySpring = supportPl?.kind === 'oneway'
+      ? state.springs.find(
+          (sp) =>
+            absInt(sp.y + sp.h - footY) < toFP(12) &&
+            sp.x + sp.w >= supportPl.x &&
+            sp.x <= supportPl.x + supportPl.w
+        )
+      : undefined;
+    const higherTarget = findUpperClimbStep(state, px, frontX + toFP(95), footY, 130);
+    if (recoverySpring && (higherTarget || blockingWall)) {
+      const spCx = recoverySpring.x + (recoverySpring.w >> 1);
+      const pCx = px + (p.w >> 1);
+      if (pCx < spCx - toFP(4)) return INPUT_RIGHT;
+      if (pCx > spCx + toFP(4)) return INPUT_LEFT;
+    }
+  }
+
+  // Also check if currently standing on an ascent shaft's upper shelf with the next floor's ledge above-right
+  if (p.grounded) {
+    const nextFloorStep = findUpperClimbStep(state, px, frontX, footY, 126);
+    if (
+      nextFloorStep &&
+      nextFloorStep.kind === 'solid' &&
+      nextFloorStep.x >= frontX - toFP(22) &&
+      nextFloorStep.x <= frontX + toFP(96) &&
+      canFreshJump
+    ) {
+      return INPUT_RIGHT | INPUT_JUMP;
+    }
+  }
+
+  if (!p.grounded && p.onWall === 1 && canFreshJump && frontX < toFP(state.levelW - 44)) {
     return INPUT_RIGHT | INPUT_JUMP;
   }
 
@@ -845,6 +994,16 @@ export function computeRouteInput(state: SimState): number {
         }
       }
 
+      // Check if this edge leads safely down into a floor descent shaft (solid floor 70..235px below)
+      const safeDropBelow =
+        !hasGroundAhead(state, frontX + toFP(38), footY, 55) &&
+        hasGroundAhead(state, frontX + toFP(44), footY, 240) &&
+        blockingWall !== null &&
+        blockingWall.y <= toFP(0);
+      if (safeDropBelow) {
+        return INPUT_RIGHT;
+      }
+
       // Check if a horizontal moving carriage right ahead is at its far swing; wait briefly for it to come closer
       const standingOnCrumble = state.platforms.some(
         (pl) => pl.id === p.supportPlatformId && pl.kind === 'crumble'
@@ -852,10 +1011,17 @@ export function computeRouteInput(state: SimState): number {
       if (!standingOnCrumble) {
         for (let i = 0; i < state.platforms.length; i++) {
           const pl = state.platforms[i];
-          if (pl.kind !== 'moving' || pl.axis !== 'x') continue;
-          const gap = pl.x - frontX;
-          if (gap > toFP(125) && gap < toFP(220) && pl.baseX - frontX < toFP(140)) {
-            return p.vx > 160 ? INPUT_LEFT : 0;
+          if (pl.kind !== 'moving') continue;
+          if (pl.axis === 'x') {
+            const gap = pl.x - frontX;
+            if (gap > toFP(125) && gap < toFP(220) && pl.baseX - frontX < toFP(140)) {
+              return p.vx > 160 ? INPUT_LEFT : 0;
+            }
+          } else {
+            const gap = pl.x - frontX;
+            if (gap > -toFP(12) && gap < toFP(75) && (pl.y > footY + toFP(28) || pl.y < footY - toFP(105))) {
+              return p.vx > 160 ? INPUT_LEFT : 0;
+            }
           }
         }
       }
@@ -880,8 +1046,12 @@ export function computeRouteInput(state: SimState): number {
       }
     }
   } else {
-    // True coyote-time save right after leaving a ledge!
-    if (p.coyoteTicks > 0 && p.coyoteTicks <= 4 && canFreshJump) {
+    // True coyote-time save right after leaving a ledge (unless descending a floor shaft)
+    const descendingShaft =
+      blockingWall !== null &&
+      blockingWall.y <= toFP(0) &&
+      hasGroundAhead(state, px + (p.w >> 1), footY, 240);
+    if (!descendingShaft && p.coyoteTicks > 0 && p.coyoteTicks <= 4 && canFreshJump) {
       mask |= INPUT_JUMP;
     }
 
@@ -917,11 +1087,11 @@ export function computeRouteInput(state: SimState): number {
       }
     }
 
-    // Deep pit recovery: aim onto nearby low spring pad only when truly sinking into a pit below main decks
-    if (p.vy > 320 && py > toFP(402) && !canFreshDash) {
+    // Deep pit recovery: aim onto nearby low spring pad when sinking into a gap below decks
+    if (p.vy > 320 && !hasGroundAhead(state, px + (p.w >> 1), footY, 120) && !canFreshDash) {
       for (let i = 0; i < state.springs.length; i++) {
         const sp = state.springs[i];
-        if (sp.y < toFP(430)) continue;
+        if (sp.y < footY - toFP(16) || sp.y > footY + toFP(135)) continue;
         const spCx = sp.x + (sp.w >> 1);
         const pCx = px + (p.w >> 1);
         const sdx = spCx - pCx;
@@ -936,13 +1106,13 @@ export function computeRouteInput(state: SimState): number {
     if (
       canFreshDash &&
       p.vy > 680 &&
-      !hasGroundAhead(state, px + (p.w >> 1), footY, 85) &&
+      !hasGroundAhead(state, px + (p.w >> 1), footY, 130) &&
       isForwardDashSafe(state, px, py - toFP(18), p.w, p.h)
     ) {
-      if (py > toFP(355)) {
+      if (py > toFP(state.levelH - 185)) {
         return INPUT_RIGHT | INPUT_UP | INPUT_DASH;
       }
-      if (py > toFP(295) && p.airTicks > 18) {
+      if (p.airTicks > 18 && !hasGroundAhead(state, px + (p.w >> 1), footY, 210)) {
         return INPUT_RIGHT | INPUT_DASH;
       }
     }

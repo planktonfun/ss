@@ -68,7 +68,6 @@ import {
   JUMP_VEL_FP,
   MAX_FALL_SPEED_FP,
   NEAR_MISS_GAP_FP,
-  PIT_KILL_Y_FP,
   POGO_BOUNCE_VY_FP,
   Platform,
   PlayerState,
@@ -831,7 +830,7 @@ function damagePlayer(
   }
 
   const hitX = fromFP(p.x + (p.w >> 1));
-  const hitY = fromFP(Math.min(p.y + (p.h >> 1), toFP(528)));
+  const hitY = fromFP(Math.min(p.y + (p.h >> 1), toFP(state.levelH - 12)));
 
   if (collectEvents) {
     events.push({ type: 'player_hit', x: hitX, y: hitY, hpLeft: p.hp, pit });
@@ -1055,9 +1054,9 @@ function damageBoss(
     );
   }
 
-  // Deterministic phase escalation (Phase 1: 8-6, Phase 2: 5-3, Phase 3: 2-1)
+  // Deterministic phase escalation (Phase 1: >50%, Phase 2: <=50%, Phase 3: <=25%)
   const nextPhase: 1 | 2 | 3 =
-    boss.hp <= Math.trunc((boss.maxHp * 18) / 100) ? 3 : boss.hp <= (boss.maxHp >> 1) ? 2 : 1;
+    boss.hp <= Math.trunc((boss.maxHp * 25) / 100) ? 3 : boss.hp <= (boss.maxHp >> 1) ? 2 : 1;
   if (nextPhase > prevPhase) {
     boss.phase = nextPhase;
     state.hitstopTicks = Math.max(state.hitstopTicks, 7);
@@ -1114,7 +1113,7 @@ function updateArenaCrates(state: SimState, boss: BossState): void {
         if (inactive) {
           inactive.active = true;
           inactive.x = dropX;
-          inactive.y = toFP(280);
+          inactive.y = boss.floorY - toFP(144);
           inactive.vx = 0;
           inactive.vy = 0;
           inactive.grounded = false;
@@ -1124,7 +1123,7 @@ function updateArenaCrates(state: SimState, boss: BossState): void {
           state.crates.push({
             id: 800 + state.crates.length,
             x: dropX,
-            y: toFP(280),
+            y: boss.floorY - toFP(144),
             w: CRATE_SIZE_FP,
             h: CRATE_SIZE_FP,
             vx: 0,
@@ -1329,7 +1328,7 @@ function updateBoss(state: SimState, boss: BossState, events: SimEvent[], collec
   // Integrate boss deterministic integer physics
   boss.x = clampInt(boss.x + boss.vx, boss.arenaMinX, boss.arenaMaxX - boss.w);
   if (hovering) {
-    boss.y = toFP(180) + mulFP(toFP(17), sinFP(boss.gearAngle));
+    boss.y = boss.floorY - toFP(244) + mulFP(toFP(17), sinFP(boss.gearAngle));
     boss.vy = 0;
   } else if (!boss.grounded) {
     boss.vy = Math.min(MAX_FALL_SPEED_FP, boss.vy + 132);
@@ -1643,7 +1642,7 @@ export function stepSimulationInPlace(
       }
     }
 
-    if (c.y > PIT_KILL_Y_FP) {
+    if (c.y > toFP(state.pitY)) {
       c.active = false;
     }
   }
@@ -1937,7 +1936,7 @@ export function stepSimulationInPlace(
   ) {
     cutSilk(p);
     const wasAirborne = !p.grounded;
-    const wasLowOrFalling = wasAirborne && (p.y > toFP(390) || p.vy > 1350) && !hasFloorDirectlyUnder(state, p.x, p.y, p.w, p.h);
+    const wasLowOrFalling = wasAirborne && (p.y > toFP(state.levelH - 150) || p.vy > 1350) && !hasFloorDirectlyUnder(state, p.x, p.y, p.w, p.h);
 
     p.dashBufferTicks = 0;
     p.dashTicks = DASH_ACTIVE_TICKS;
@@ -2312,6 +2311,8 @@ export function stepSimulationInPlace(
       for (let i = 0; i < state.crates.length; i++) {
         const c = state.crates[i];
         if (!c.active) continue;
+        if (step > 0 && prevBottom > c.y + toFP(6)) continue;
+        if (step < 0 && p.y < c.y + c.h - toFP(6)) continue;
         if (aabbOverlap(p.x, nextY, p.w, p.h, c.x, c.y, c.w, c.h)) {
           if (step > 0) {
             p.y = c.y - p.h;
@@ -2361,7 +2362,7 @@ export function stepSimulationInPlace(
     }
   }
 
-  if (p.silkLine && (p.grounded || !silkPathClear(state, p.silkLine.x))) cutSilk(p);
+  if (p.silkLine && (p.grounded || !silkPathClear(state, p.silkLine.x, p.silkLine.y))) cutSilk(p);
 
   // Handle landing transitions & clutch checks
   if (p.grounded) {
@@ -3042,7 +3043,7 @@ export function stepSimulationInPlace(
   }
 
   // 10. Pit fall check
-  if (p.y > PIT_KILL_Y_FP) {
+  if (p.y > toFP(state.pitY)) {
     damagePlayer(state, true, events, collectEvents);
     if (state.gameOver !== 0) return events;
   }
@@ -3120,6 +3121,10 @@ function enterNextRoom(state: SimState): void {
   state.scenery = next.scenery;
   state.rngState = next.rngState;
   state.levelW = next.levelW;
+  state.levelH = next.levelH;
+  state.pitY = next.pitY;
+  state.startFloor = next.startFloor;
+  state.goalFloor = next.goalFloor;
   state.maxX = next.maxX;
   state.platforms = next.platforms;
   state.crates = next.crates;
@@ -3172,6 +3177,10 @@ export function hashState(s: SimState): number {
   h = hashMixInt(h, s.seed);
   h = hashMixInt(h, s.rngState);
   h = hashMixInt(h, s.scenario);
+  h = hashMixInt(h, s.levelH);
+  h = hashMixInt(h, s.pitY);
+  h = hashMixInt(h, s.startFloor);
+  h = hashMixInt(h, s.goalFloor);
   h = hashMixInt(h, s.gameOver);
   h = hashMixInt(h, s.victory);
   h = hashMixInt(h, s.hitstopTicks);
@@ -3240,6 +3249,7 @@ export function hashState(s: SimState): number {
   h = hashMixInt(h, p.chargedTicks);
   if (p.silkLine) {
     h = hashMixInt(h, p.silkLine.x);
+    h = hashMixInt(h, p.silkLine.y);
     h = hashMixInt(h, p.silkLine.length);
     h = hashMixInt(h, p.silkLine.castTick);
     h = hashMixInt(h, p.silkLine.comboReady ? 1 : 0);

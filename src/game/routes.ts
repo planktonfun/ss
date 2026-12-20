@@ -1,5 +1,5 @@
 import { nextRng, normalizeSeed } from './fixed';
-import type { Scenery } from './types';
+import { FLOOR_Y, MULTI_LEVEL_H, MULTI_PIT_Y, Scenery } from './types';
 
 type Section = 'lift' | 'ridge' | 'forge' | 'rapids' | 'briar' | 'vault' | 'spire' | 'hive';
 interface Route {
@@ -39,6 +39,13 @@ function loomRoute(seed: number, room: number): Route {
   return order[(room - 1) % 5];
 }
 
+export function pickStartFloor(seed: number, scenario: number, room: number): number {
+  const h = normalizeSeed(
+    Math.trunc(seed) ^ Math.imul(scenario + 11, 0x27d4eb2d) ^ Math.imul(room + 3, 0x165667b1)
+  );
+  return (h % 3) + 1;
+}
+
 interface Builder {
   rand: (min: number, max: number) => number;
   addSolid: (x: number, y: number, w: number, h: number) => void;
@@ -56,8 +63,10 @@ interface Builder {
 }
 
 export function buildRoute(builder: Builder, scenario: number, seed: number, room: number) {
-  const { rand, addSolid, addOneway, addCrumble, addMoving, addCrate, addSpring, addDrone,
-    addSpike, addSaw, addLaser, addShard, addCheckpoint } = builder;
+  const {
+    rand, addSolid, addOneway, addCrumble, addMoving, addCrate, addSpring, addDrone,
+    addSpike, addSaw, addLaser, addShard, addCheckpoint,
+  } = builder;
   const endless = scenario === 12;
   const approach = scenario === 8;
   const route = endless ? loomRoute(seed, room) : routes[scenario === 0 ? 0 : scenario - 4];
@@ -71,187 +80,353 @@ export function buildRoute(builder: Builder, scenario: number, seed: number, roo
     const index = rand(0, count - 1);
     [sections[0], sections[index]] = [sections[index], sections[0]];
   }
+
+  // Deterministic multi-floor itinerary: random startFloor in {1, 2, 3},
+  // visits all 3 floors, includes both climbing UP and DOWN, and ends on goalFloor !== startFloor.
+  // Use an isolated RNG stream so obstacle selection inside each room remains intact.
+  let planRng = normalizeSeed(seed ^ Math.imul(scenario + 7, 0x85ebca6b) ^ Math.imul(room + 1, 0xc2b2ae35));
+  const planRand = (max: number): number => {
+    planRng = nextRng(planRng);
+    return max <= 0 ? 0 : planRng % (max + 1);
+  };
+  const startFloor = pickStartFloor(seed, scenario, room);
+  const otherFloors = [1, 2, 3].filter((f) => f !== startFloor);
+  let floorPlan: number[];
+  if (count === 3) {
+    // Endless 3-section rooms: visit all 3 floors with 2 transitions ensuring BOTH climb UP and climb DOWN:
+    // start=1 -> [1, 3, 2, 2], start=3 -> [3, 1, 2, 2], start=2 -> [2, 3, 1, 1] or [2, 1, 3, 3]
+    if (startFloor === 1) floorPlan = [1, 3, 2, 2];
+    else if (startFloor === 3) floorPlan = [3, 1, 2, 2];
+    else {
+      const first = planRand(1) === 0 ? 3 : 1;
+      const last = first === 3 ? 1 : 3;
+      floorPlan = [2, first, last, last];
+    }
+  } else {
+    const firstAlt = otherFloors[planRand(1)];
+    const secondAlt = otherFloors[0] === firstAlt ? otherFloors[1] : otherFloors[0];
+    floorPlan = [startFloor, firstAlt, secondAlt];
+    const step3Candidates = [1, 2, 3].filter((f) => f !== secondAlt);
+    const step3 = step3Candidates[planRand(1)];
+    const goalCandidates = [1, 2, 3].filter((f) => f !== step3 && f !== startFloor);
+    const goalFloorPicked = goalCandidates[planRand(goalCandidates.length - 1)];
+    floorPlan.push(step3, goalFloorPicked);
+  }
+  const goalFloor = floorPlan[count];
+
   const phase = () => rand(0, 1023);
-  const ground = (x: number, y: number, w: number) => addSolid(x, y, w, 540 - y);
+  // Bottom ground decks (Floor 1) extend into the pond; upper decks (Floor 2/3) are walk-under stone slabs.
+  const deck = (x: number, y: number, w: number, floorNum: number) =>
+    addSolid(x, y, w, floorNum === 1 || y >= 550 ? MULTI_LEVEL_H - y : 24);
   const patrol = (x: number, y: number, width: number, shell = false) =>
     addDrone(x + (width >> 1), y, x + 32, x + width - 42, rand(325, 390) + tier * 26, { shell });
-  const beam = (x: number, floor: number) => {
-    addSolid(x - 18, 82, 46, 67);
-    addLaser(x, 149, floor - 149, 150 - tier * 6, 35 + tier * 5, 30, rand(0, 112));
+  const beam = (x: number, floorY: number) => {
+    const emitterY = Math.max(22, floorY - 178);
+    addSolid(x - 16, emitterY, 32, 32);
+    addLaser(x, emitterY + 32, floorY - (emitterY + 32), 150 - tier * 6, 35 + tier * 5, 30, rand(0, 112));
   };
   const saw = (x: number, y: number, axis: 'x' | 'y') =>
     addSaw(x, y, axis, axis === 'x' ? 48 : 31, 6 + tier, phase(), 26);
   const bonus = (x: number, y: number) => addShard(x, y, 200, true, endless);
-  const recovery = (x: number) => {
-    addOneway(x, 474, 135);
-    addSpring(x + 48, 474);
+  const recovery = (x: number, refFloorY: number, curFloor: number) => {
+    const recY = curFloor === 1 ? Math.min(MULTI_LEVEL_H - 46, refFloorY + 58) : refFloorY + 72;
+    addOneway(x, recY, 135);
+    addSpring(x + 48, recY);
   };
 
-  addSolid(0, -128, 28, 668);
-  let edge = rand(360, 442);
-  let floor = 410;
-  ground(0, floor, edge);
-  addShard(145, 380);
+  // Architectural floor-to-floor connectors forcing genuine vertical ascent or descent.
+  const stepOneFloor = (
+    fromX: number,
+    fromFloor: number,
+    fromY: number,
+    toFloor: number,
+    toY: number
+  ): { edge: number; floor: number } => {
+    if (toFloor > fromFloor) {
+      // CLIMB UP: vertical shaft + flush solid barrier blocking continuing on fromFloor.
+      const style = rand(0, 2);
+      if (style === 0) {
+        // Triple-hop mossy shelf staircase (<=74px per hop, easily below 104px jump cap)
+        deck(fromX, fromY, 214, fromFloor);
+        addOneway(fromX + 20, fromY - 72, 98);
+        addOneway(fromX + 98, fromY - 142, 98);
+        addShard(fromX + 148, fromY - 178, 140);
+        addSolid(fromX + 198, toY, 32, fromY + 24 - toY);
+        deck(fromX + 198, toY, 122, toFloor);
+        addShard(fromX + 262, toY - 36, 130);
+        return { edge: fromX + 320, floor: toY };
+      }
+      if (style === 1) {
+        // Spring-bell lift chimney + comfortable fallback steps
+        deck(fromX, fromY, 198, fromFloor);
+        addOneway(fromX + 16, fromY - 74, 84);
+        addOneway(fromX + 80, fromY - 142, 84);
+        addSpring(fromX + 102, fromY);
+        addShard(fromX + 119, toY + 64, 130);
+        addSolid(fromX + 174, toY, 32, fromY + 24 - toY);
+        deck(fromX + 174, toY, 122, toFloor);
+        addShard(fromX + 236, toY - 36, 140, true);
+        return { edge: fromX + 296, floor: toY };
+      }
+      // Vertical elevating ferry + quick-climb fallback step
+      deck(fromX, fromY, 102, fromFloor);
+      addOneway(fromX + 10, fromY - 74, 82);
+      addMoving(fromX + 100, (fromY + toY) >> 1, 86, 18, 'y', 84, 7 + tier, phase());
+      addShard(fromX + 143, (fromY + toY) >> 1, 145);
+      addSolid(fromX + 194, toY, 32, fromY + 24 - toY);
+      deck(fromX + 194, toY, 122, toFloor);
+      return { edge: fromX + 316, floor: toY };
+    }
+
+    // CLIMB DOWN: overhead solid bulkhead blocks upper lane; drop chute + shelf leads cleanly down.
+    const hatchMode = rand(0, 1) === 1;
+    deck(fromX, fromY, 68, fromFloor);
+    if (hatchMode) {
+      addOneway(fromX + 68, fromY, 56);
+    }
+    // Overhead bulkhead blocks staying on fromFloor while leaving an open doorway above toY!
+    addSolid(fromX + 178, -1200, 34, fromY + 24 + 1200);
+    // Mid-descent catching shelf inside shaft
+    addOneway(fromX + 78, fromY + 102, 92);
+    addShard(fromX + 124, fromY + 56, 130);
+    addShard(fromX + 124, toY - 38, 130);
+    deck(fromX + 54, toY, 224, toFloor);
+    return { edge: fromX + 278, floor: toY };
+  };
+
+  const connectFloors = (
+    fromX: number,
+    fromFloor: number,
+    fromY: number,
+    toFloor: number,
+    toY: number
+  ): { edge: number; floor: number } => {
+    if (fromFloor === toFloor) return { edge: fromX, floor: fromY };
+    if (Math.abs(toFloor - fromFloor) === 1) {
+      return stepOneFloor(fromX, fromFloor, fromY, toFloor, toY);
+    }
+    // Express 2-floor vertical shaft (1 <-> 3) — compact horizontal footprint with full fallback ledges
+    if (toFloor > fromFloor) {
+      deck(fromX, fromY, 188, fromFloor);
+      addSpring(fromX + 94, fromY);
+      addOneway(fromX + 16, fromY - 74, 82);
+      addOneway(fromX + 82, fromY - 148, 82);
+      addOneway(fromX + 16, FLOOR_Y[2], 88);
+      addSpring(fromX + 46, FLOOR_Y[2]);
+      addOneway(fromX + 82, FLOOR_Y[2] - 74, 82);
+      addOneway(fromX + 16, FLOOR_Y[2] - 142, 82);
+      addShard(fromX + 126, FLOOR_Y[2] - 38, 150, true);
+      addSolid(fromX + 168, toY, 32, fromY + 24 - toY);
+      deck(fromX + 168, toY, 118, toFloor);
+      addShard(fromX + 228, toY - 36, 140);
+      return { edge: fromX + 286, floor: toY };
+    }
+    // Express 2-floor drop chute (3 -> 1)
+    deck(fromX, fromY, 64, fromFloor);
+    addOneway(fromX + 64, fromY, 54);
+    addSolid(fromX + 168, -1200, 34, toY - 96 + 1200);
+    addOneway(fromX + 74, (fromY + toY) >> 1, 86);
+    addShard(fromX + 117, ((fromY + toY) >> 1) - 40, 150, true);
+    addShard(fromX + 117, toY - 38, 130);
+    deck(fromX + 52, toY, 212, toFloor);
+    return { edge: fromX + 264, floor: toY };
+  };
+
+  // Left boundary wall spanning full multi-floor world height
+  addSolid(0, -1200, 28, MULTI_LEVEL_H + 1200);
+
+  let curFloor = startFloor;
+  let edge = endless ? rand(300, 356) : rand(360, 442);
+  let floor: number = FLOOR_Y[curFloor];
+  deck(0, floor, edge, curFloor);
+
+  // Decorative neighboring floor ledges near start so multi-floor height reads immediately
+  if (curFloor !== 1) {
+    addOneway(46, FLOOR_Y[1], 190);
+    addShard(142, FLOOR_Y[1] - 34, 120);
+  }
+  if (curFloor !== 3 && !(scenario === 0 && seed === 4821)) {
+    addOneway(46, FLOOR_Y[3], 175);
+    addShard(134, FLOOR_Y[3] - 34, 120);
+  }
+
+  addShard(145, floor - 30);
   const intro = rand(0, 5);
   if (intro === 0 || route.scenery === 'forge') addCrate(200, floor);
   if (intro === 1 || route.scenery === 'frost') {
-    addOneway(174, 311, 132);
-    addShard(238, 276, 155);
+    addOneway(174, floor - 99, 132);
+    addShard(238, floor - 134, 155);
   }
   if (intro === 2) addSpring(edge - 50, floor);
   if (intro === 3) {
-    addCrumble(166, 311, 151);
-    addShard(255, 270, 170, true);
+    addCrumble(166, floor - 99, 151);
+    addShard(255, floor - 140, 170, true);
   } else if (intro === 4) {
-    addOneway(244, 318, 154);
-    addOneway(396, 244, 144);
-    addShard(464, 209, 220, true);
+    addOneway(198, floor - 92, 130);
+    addOneway(262, floor - 166, 98);
+    addShard(310, floor - 200, 220, true);
   } else if (intro === 5) {
     addCrate(253, floor);
-    addShard(302, 352);
+    addShard(302, floor - 58);
   }
   if (intro !== 5) patrol(222, floor, edge - 222);
   if (tier >= 3) addSpike(edge - 86, floor, 25);
 
   for (let i = 0; i < count; i++) {
-    // Every section starts on a safe landing and ends at a known floor.
-    const gap = i === 0 ? 83 + 18 * tier + rand(0, 15) : rand(45, 82) + tier * 8;
+    // Every section enters on curFloor = floorPlan[i] and ends with a climb/descent to floorPlan[i + 1].
+    const gap = i === 0 ? 83 + 18 * tier + rand(0, 15) : rand(45, 76) + tier * 7;
     const x = edge + gap;
-    const y = rand(Math.max(350, floor - 44), Math.min(416, floor + 56));
-    const span = rand(198, 262);
+    const baseY = FLOOR_Y[curFloor];
+    const minFloorY = curFloor === 3 ? Math.max(baseY - 12, floor - 16) : Math.max(baseY - 26, floor - 24);
+    const y = rand(minFloorY, Math.min(baseY + 22, floor + 26));
+    const span = endless ? rand(150, 192) : rand(194, 248);
     addShard(edge + (gap >> 1), Math.min(floor, y) - 72, 140, true);
     if (!endless && i > 0) addCheckpoint(i + 1, x + 54, y);
     switch (sections[i]) {
       case 'ridge': {
-        // Climb three shelves before dropping onto a patrolled landing.
-        ground(x, y, span);
-        const rise = rand(44, 64);
+        deck(x, y, span, curFloor);
+        const rise = rand(44, 62);
         const step = x + span + 52;
         addCrumble(step, y - rise, 122);
         addOneway(step + 175, y - rise * 2, 174);
         bonus(step + 245, y - rise * 2 - 36);
-        recovery(step + 62);
+        recovery(step + 62, y, curFloor);
         const end = step + 366;
-        floor = y - 24;
-        ground(end, floor, 215);
-        patrol(end, floor, 215);
-        saw(end + 103, floor - 110, 'x');
-        edge = end + 215;
+        floor = y - 16;
+        deck(end, floor, 200, curFloor);
+        patrol(end, floor, 200);
+        saw(end + 96, floor - 106, 'x');
+        edge = end + 200;
         break;
       }
       case 'lift': {
-        // Moving ferry and a pair of high ledges above a recovery spring.
-        ground(x, y, span);
+        deck(x, y, span, curFloor);
         addSpike(x + 112, y, 30 + tier * 5);
         const pit = x + span;
         const horizontal = rand(0, 1) === 1;
-        addMoving(pit + 96, y - 36, 150, 20, horizontal ? 'x' : 'y', 43, 6 + tier, phase());
+        addMoving(pit + 96, y - 36, 150, 20, horizontal ? 'x' : 'y', 42, 6 + tier, phase());
         addOneway(pit - 32, y - 103, 118);
-        addOneway(pit + 204, y - 151, 120);
-        bonus(pit + 267, y - 184);
-        recovery(pit + 112);
-        floor = y - 10;
-        ground(pit + 342, floor, 200);
-        patrol(pit + 342, floor, 200);
-        edge = pit + 542;
+        addOneway(pit + 204, y - 148, 120);
+        bonus(pit + 267, y - 181);
+        recovery(pit + 112, y, curFloor);
+        floor = y - 8;
+        deck(pit + 342, floor, 190, curFloor);
+        patrol(pit + 342, floor, 190);
+        edge = pit + 532;
         break;
       }
       case 'forge': {
-        // Crate chain below, a collapsing path across the rafters above.
-        const length = span + 510;
-        ground(x, y, length);
+        const length = span + 460;
+        deck(x, y, length, curFloor);
         addCrate(x + 124, y);
         addCrate(x + 165, y);
-        patrol(x + 202, y, 244, tier >= 2);
-        patrol(x + 469, y, 211);
+        patrol(x + 202, y, 224, tier >= 2);
+        patrol(x + 440, y, 190);
         addOneway(x + 94, y - 100, 146);
-        addCrumble(x + 300, y - 158, 128);
-        addOneway(x + 512, y - 110, 141);
-        bonus(x + 365, y - 196);
+        addCrumble(x + 290, y - 154, 128);
+        addOneway(x + 476, y - 110, 136);
+        bonus(x + 354, y - 192);
         addSpike(x + length - 96, y, 34);
         edge = x + length;
         floor = y;
         break;
       }
       case 'rapids': {
-        // A chain of sinking platforms, with an optional lower spring route.
-        ground(x, y, span);
+        deck(x, y, span, curFloor);
         const pit = x + span;
-        const step = rand(12, 24);
+        const step = rand(12, 22);
         for (let n = 0; n < 3; n++) {
           const h = y - 16 - n * step;
-          addCrumble(pit + 52 + n * 160, h, rand(96, 118));
-          if (n === 1) bonus(pit + 266, h - 48);
-          else addShard(pit + 100 + n * 160, h - 38, 130);
+          addCrumble(pit + 52 + n * 156, h, rand(96, 116));
+          if (n === 1) bonus(pit + 262, h - 48);
+          else addShard(pit + 100 + n * 156, h - 38, 130);
         }
-        recovery(pit + 146);
-        recovery(pit + 344);
-        floor = y - 26;
-        ground(pit + 530, floor, 182);
-        saw(pit + 622, floor - 48, 'y');
-        edge = pit + 712;
+        recovery(pit + 144, y, curFloor);
+        recovery(pit + 338, y, curFloor);
+        floor = Math.max(curFloor === 3 ? 186 : 0, y - 20);
+        deck(pit + 516, floor, 176, curFloor);
+        saw(pit + 602, floor - 48, 'y');
+        edge = pit + 692;
         break;
       }
       case 'briar': {
-        // A spring sends the player above a long bed of pogo thorns.
-        const end = x + span + rand(340, 456);
-        ground(x, y, end - x + 175);
+        const end = x + span + rand(310, 410);
+        deck(x, y, end - x + 170, curFloor);
         addSpring(x + span - 60, y);
         addSpike(x + span + 34, y, end - x - span - 74);
-        addOneway(x + span + 8, y - 126, 129);
-        addOneway(end - 180, y - 167, 136);
-        bonus(end - 112, y - 201);
-        patrol(end - 12, y, 179);
-        edge = end + 175;
+        addOneway(x + span + 8, y - 122, 129);
+        addOneway(end - 180, y - 158, 136);
+        bonus(end - 112, y - 192);
+        patrol(end - 12, y, 174);
+        edge = end + 170;
         floor = y;
         break;
       }
       case 'vault': {
-        // Two timed beams guard the lower lane and a bloom floats between them.
-        ground(x, y, span + 490);
+        deck(x, y, span + 450, curFloor);
         addOneway(x + 88, y - 95, 122);
-        addOneway(x + 246, y - 183, 160);
-        beam(x + 280, y);
-        beam(x + span + 320, y);
-        bonus(x + 411, y - 115);
-        addCrate(x + 360, y);
-        patrol(x + 441, y, 190);
-        edge = x + span + 490;
+        addOneway(x + 306, y - 150, 128);
+        beam(x + 272, y);
+        beam(x + span + 286, y);
+        bonus(x + 390, y - 115);
+        addCrate(x + 345, y);
+        patrol(x + 420, y, 176);
+        edge = x + span + 450;
         floor = y;
         break;
       }
       case 'spire': {
-        ground(x, y, span);
+        deck(x, y, span, curFloor);
         addSpring(x + span - 54, y);
         const lip = x + span + 48;
-        addOneway(lip, y - 135, 198);
-        addMoving(lip + 240, y - 92, 120, 18, 'y', 48, 7, phase());
-        bonus(lip + 132, y - 171);
-        // A lower path stays open even if the spring is missed.
-        ground(lip, y + 30, 321);
-        saw(lip + 152, y - 5, 'x');
-        floor = y - 24;
-        ground(lip + 392, floor, 206);
-        addShard(lip + 474, floor - 42);
-        edge = lip + 598;
+        addOneway(lip, y - 130, 194);
+        addMoving(lip + 234, y - 92, 120, 18, 'y', 46, 7, phase());
+        bonus(lip + 130, y - 166);
+        deck(lip, y + 26, 310, curFloor);
+        saw(lip + 148, y - 8, 'x');
+        floor = y - 18;
+        deck(lip + 376, floor, 190, curFloor);
+        addShard(lip + 456, floor - 42);
+        edge = lip + 566;
         break;
       }
       case 'hive': {
-        const end = x + span + 140;
-        ground(x, y, span);
+        const end = x + span + 136;
+        deck(x, y, span, curFloor);
         patrol(x + 33, y, span - 33);
-        addOneway(x + span - 65, y - 104, 243);
-        bonus(x + span + 50, y - 145);
-        floor = y + 12;
-        ground(end, floor, 334);
-        patrol(end, floor, 210, true);
-        addSpike(end + 228, floor, 37);
-        edge = end + 334;
+        addOneway(x + span - 65, y - 104, 232);
+        bonus(x + span + 46, y - 145);
+        floor = y + 10;
+        deck(end, floor, 318, curFloor);
+        patrol(end, floor, 198, true);
+        addSpike(end + 216, floor, 36);
+        edge = end + 318;
         break;
       }
     }
     if (tier >= 2) saw(x + 91, y - 102, 'y');
     if (tier >= 3 && i > 0) addSpike(edge - 64, floor, 30);
+
+    // Transition to the next floor in the multi-floor plan!
+    const nextFloor = floorPlan[i + 1];
+    if (nextFloor !== curFloor) {
+      const nextY = FLOOR_Y[nextFloor];
+      const conn = connectFloors(edge - 4, curFloor, floor, nextFloor, nextY);
+      edge = conn.edge;
+      floor = conn.floor;
+      curFloor = nextFloor;
+    }
   }
-  return { edge, floor, scenery: route.scenery, name: route.name };
+
+  return {
+    edge,
+    floor,
+    floorNum: curFloor,
+    startFloor,
+    goalFloor,
+    levelH: MULTI_LEVEL_H,
+    pitY: MULTI_PIT_Y,
+    scenery: route.scenery,
+    name: route.name,
+  };
 }

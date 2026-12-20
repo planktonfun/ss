@@ -55,22 +55,22 @@ function windowLight(c: Pen, x: number, y: number, color: string) {
 
 // Layers scroll at different speeds. All silhouettes sit behind the collision
 // plane and use lower contrast than the inked edges of playable platforms.
-export function drawScenery(c: Pen, state: SimState, cam: number, w: number, h: number) {
+export function drawScenery(c: Pen, state: SimState, cam: number, w: number, h: number, camY = 0) {
   const scene = state.scenery;
   if (scene === 'grove') return;
   const [sky, glow, far, near, light] = skyColors[scene];
   const seed = normalizeSeed(state.seed ^ (state.scenario === 12 ? state.sector : 0));
   const t = state.tick;
-  const horizon = h - 44;
+  const horizon = state.levelH > 540 ? Math.max(240, state.levelH - 44 - camY) : h - 44;
   c.save();
-  const gradient = c.createLinearGradient(0, 0, 0, horizon);
+  const gradient = c.createLinearGradient(0, 0, 0, Math.max(h, horizon));
   gradient.addColorStop(0, sky);
   gradient.addColorStop(0.84, glow);
   gradient.addColorStop(1, near);
   c.fillStyle = gradient;
   c.fillRect(0, 0, w, h);
   const sunX = 325 + seed % 430 - cam * 0.034;
-  const sunY = 122 + (seed >>> 12) % 65;
+  const sunY = 122 + (seed >>> 12) % 65 - camY * 0.14;
   const halo = c.createRadialGradient(sunX, sunY, 25, sunX, sunY, 222);
   halo.addColorStop(0, light + '84');
   halo.addColorStop(1, light + '00');
@@ -189,18 +189,22 @@ export function drawScenery(c: Pen, state: SimState, cam: number, w: number, h: 
       }
     }
   }
-  const mist = c.createLinearGradient(0, horizon - 172, 0, horizon);
+  const mistTop = Math.min(h, horizon) - 172;
+  const mistBottom = Math.min(h, horizon);
+  const mist = c.createLinearGradient(0, mistTop, 0, mistBottom);
   mist.addColorStop(0, glow + '00');
   mist.addColorStop(1, glow + '86');
   c.fillStyle = mist;
-  c.fillRect(0, horizon - 172, w, 172);
-  c.fillStyle = sky;
-  c.fillRect(0, horizon, w, h - horizon);
-  c.fillStyle = glow + 'B8';
-  c.fillRect(0, horizon, w, 2);
-  for (let i = 0; i < 38; i++) {
-    c.fillStyle = glow + '5C';
-    c.fillRect((seed + i * 157 + t * 0.35 - cam * 0.61) % w, horizon + (i * 17) % 40, 9 + i, 1);
+  c.fillRect(0, mistTop, w, 172);
+  if (horizon < h) {
+    c.fillStyle = sky;
+    c.fillRect(0, horizon, w, h - horizon);
+    c.fillStyle = glow + 'B8';
+    c.fillRect(0, horizon, w, 2);
+    for (let i = 0; i < 38; i++) {
+      c.fillStyle = glow + '5C';
+      c.fillRect((seed + i * 157 + t * 0.35 - cam * 0.61) % w, horizon + (i * 17) % 40, 9 + i, 1);
+    }
   }
   for (let i = 0; i < 58; i++) {
     const speed = scene === 'docks' ? 5.2 : scene === 'forge' ? -0.9 : 0.56;
