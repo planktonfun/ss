@@ -5,6 +5,37 @@ import { FxState } from './fx';
 import { targetSilk } from './silk';
 import { STYLE_THRESHOLDS, getSkillHitbox, isStyleHudVisible } from './sim';
 import {
+  drawPixelAfterimage,
+  drawPixelBindCocoon,
+  renderSpriteFusionVfx,
+} from './spritefusionVfx';
+import {
+  PX,
+  pxBorderRect,
+  pxChamferBox,
+  pxDashedLine,
+  pxDisc,
+  pxEllipse,
+  pxEllipseRing,
+  pxLine,
+  pxQuadCurve,
+  pxRect,
+  pxStepBand,
+  pxTopDome,
+  pxTri,
+  snap,
+} from './pixelArt';
+import {
+  drawPixelBeetle,
+  drawPixelBloom,
+  drawPixelBossHorn,
+  drawPixelFirefly,
+  drawPixelRosary,
+  drawPixelSawWheel,
+  drawPixelSilkKnotSprite,
+  drawPixelWeaver,
+} from './pixelSprites';
+import {
   Skill,
   Scenery,
   SKILL_COLORS,
@@ -54,6 +85,11 @@ const INNER_H = VIEW_H - BEZEL_TOP - BEZEL_BOTTOM;
 const POND_Y = INNER_H - 44;
 
 let cachedBackdrop: HTMLCanvasElement | null = null;
+let cachedGroveFar: HTMLCanvasElement | null = null;
+let cachedGroveMid: HTMLCanvasElement | null = null;
+let cachedPondWater: HTMLCanvasElement | null = null;
+const chitinLegCache = new Map<string, HTMLCanvasElement>();
+const portalDitherCache = new Map<string, HTMLCanvasElement>();
 
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
@@ -66,57 +102,136 @@ function getForestBackdrop(): HTMLCanvasElement {
   c.height = INNER_H;
   const g = c.getContext('2d');
   if (!g) return c;
+  g.imageSmoothingEnabled = false;
 
-  // Deep Moss Grotto luminous emerald gradient
-  const grad = g.createLinearGradient(0, 0, 0, INNER_H);
-  grad.addColorStop(0, '#07160E');
-  grad.addColorStop(0.28, '#113A22');
-  grad.addColorStop(0.62, '#287B49');
-  grad.addColorStop(0.84, '#6AD998');
-  grad.addColorStop(0.92, '#2B7D4B');
-  grad.addColorStop(1, '#0F2E1C');
-  g.fillStyle = grad;
-  g.fillRect(0, 0, INNER_W, INNER_H);
+  // Clean stepped Moss Grotto cavern strata (no noisy dithering)
+  const band1 = Math.round(INNER_H * 0.30);
+  const band2 = Math.round(INNER_H * 0.64);
+  const band3 = Math.round(INNER_H * 0.86);
+  pxStepBand(g, 0, 0, INNER_W, band1, ['#07160E', '#113A22'], 5, PX);
+  pxStepBand(g, 0, band1, INNER_W, band2 - band1, ['#113A22', '#287B49'], 6, PX);
+  pxStepBand(g, 0, band2, INNER_W, band3 - band2, ['#287B49', '#6AD998'], 5, PX);
+  pxStepBand(g, 0, band3, INNER_W, INNER_H - band3, ['#2B7D4B', '#0F2E1C'], 4, PX);
 
-  // Soft misty bloom behind center-horizon
-  const bloom = g.createRadialGradient(
-    INNER_W * 0.54,
-    INNER_H * 0.72,
-    30,
-    INNER_W * 0.54,
-    INNER_H * 0.68,
-    460
-  );
-  bloom.addColorStop(0, 'rgba(182, 255, 206, 0.34)');
-  bloom.addColorStop(0.5, 'rgba(92, 204, 134, 0.12)');
-  bloom.addColorStop(1, 'rgba(7, 22, 14, 0)');
-  g.fillStyle = bloom;
-  g.fillRect(0, 0, INNER_W, INNER_H);
+  // Dithered misty pixel bloom behind center-horizon
+  const bx = INNER_W * 0.54;
+  const by = INNER_H * 0.72;
+  g.save();
+  g.globalAlpha = 0.22;
+  pxDisc(g, bx, by, 210, '#6AD998', undefined, PX);
+  g.globalAlpha = 0.26;
+  pxDisc(g, bx, by, 120, '#B6FFCE', undefined, PX);
+  g.restore();
 
-  // Soft volumetric sunbeams slanting through canopy
+  // Stepped pixel sunbeams slanting through the canopy
   g.save();
   for (const [rx, rw, op] of [
-    [120, 68, 0.08],
-    [320, 96, 0.11],
-    [540, 82, 0.12],
-    [760, 110, 0.09],
+    [120, 68, 0.09],
+    [320, 96, 0.12],
+    [540, 82, 0.13],
+    [760, 110, 0.10],
   ]) {
-    const ray = g.createLinearGradient(rx, 0, rx - 80, POND_Y);
-    ray.addColorStop(0, `rgba(185, 255, 198, 0)`);
-    ray.addColorStop(0.35, `rgba(185, 255, 198, ${op})`);
-    ray.addColorStop(1, `rgba(185, 255, 198, 0.02)`);
-    g.fillStyle = ray;
-    g.beginPath();
-    g.moveTo(rx, 0);
-    g.lineTo(rx + rw, 0);
-    g.lineTo(rx + rw - 110, POND_Y);
-    g.lineTo(rx - 110, POND_Y);
-    g.closePath();
-    g.fill();
+    g.globalAlpha = op;
+    g.fillStyle = '#B9FFC6';
+    for (let y = 0; y < POND_Y; y += PX * 2) {
+      const shift = Math.round(((y / POND_Y) * 110) / PX) * PX;
+      g.fillRect(snap(rx - shift, PX), y, snap(rw, PX), PX * 2);
+    }
   }
   g.restore();
 
   cachedBackdrop = c;
+  return c;
+}
+
+const GROVE_FAR_SPAN = 340;
+const GROVE_MID_SPAN = 280;
+const GROVE_TILE_H = 680;
+const POND_DITHER_H = 180;
+
+function getGroveFarTile(): HTMLCanvasElement {
+  if (cachedGroveFar) return cachedGroveFar;
+  const c = document.createElement('canvas');
+  c.width = GROVE_FAR_SPAN;
+  c.height = GROVE_TILE_H;
+  const g = c.getContext('2d');
+  if (g) {
+    g.imageSmoothingEnabled = false;
+    // Draw at sx = 0 and wrap +/- GROVE_FAR_SPAN so domes crossing edges tile seamlessly
+    for (const sx of [-GROVE_FAR_SPAN, 0, GROVE_FAR_SPAN]) {
+      g.globalAlpha = 0.62;
+      pxTri(g, sx + 148, GROVE_TILE_H, sx + 174, 62, sx + 204, GROVE_TILE_H, '#0D2D1B', undefined, PX);
+
+      g.globalAlpha = 0.44;
+      pxDisc(g, sx + 80, 125, 76, '#246234', undefined, PX);
+      pxDisc(g, sx + 150, 98, 88, '#246234', undefined, PX);
+      pxDisc(g, sx + 235, 134, 72, '#246234', undefined, PX);
+
+      g.globalAlpha = 0.24;
+      pxDisc(g, sx + 150, 82, 54, '#489848', undefined, PX);
+      pxDisc(g, sx + 280, 178, 62, '#489848', undefined, PX);
+    }
+  }
+  cachedGroveFar = c;
+  return c;
+}
+
+function getGroveMidTile(): HTMLCanvasElement {
+  if (cachedGroveMid) return cachedGroveMid;
+  const c = document.createElement('canvas');
+  c.width = GROVE_MID_SPAN;
+  c.height = GROVE_TILE_H;
+  const g = c.getContext('2d');
+  if (g) {
+    g.imageSmoothingEnabled = false;
+    for (const sx of [-GROVE_MID_SPAN, 0, GROVE_MID_SPAN]) {
+      g.globalAlpha = 0.72;
+      pxQuadCurve(g, sx + 62, 0, sx + 54, 72, sx + 66, 136, '#08160E', 1, PX);
+      pxQuadCurve(g, sx + 210, 0, sx + 224, 58, sx + 206, 114, '#08160E', 1, PX);
+      for (let ly = 24; ly < 110; ly += 22) {
+        pxRect(g, sx + 60 + ((ly >> 3) % 2) * 4, ly, PX * 2, PX, '#1C4B2B', PX);
+      }
+
+      g.globalAlpha = 0.65;
+      pxRect(g, sx + 4, 0, 36, GROVE_TILE_H, '#0F301C', PX);
+      pxRect(g, sx + 8, 0, 8, GROVE_TILE_H, '#17462A', PX);
+    }
+  }
+  cachedGroveMid = c;
+  return c;
+}
+
+function getPondWaterDither(): HTMLCanvasElement {
+  if (cachedPondWater) return cachedPondWater;
+  const c = document.createElement('canvas');
+  c.width = INNER_W;
+  c.height = POND_DITHER_H;
+  const g = c.getContext('2d');
+  if (g) {
+    g.imageSmoothingEnabled = false;
+    g.globalAlpha = 0.82;
+    pxStepBand(g, 0, 0, INNER_W, POND_DITHER_H, ['#54BD7B', '#227642', '#081C11'], 6, PX);
+  }
+  cachedPondWater = c;
+  return c;
+}
+
+function getPortalDither(locked: boolean, w: number, h: number): HTMLCanvasElement {
+  const sw = Math.max(PX, snap(w, PX));
+  const sh = Math.max(PX, snap(h, PX));
+  const key = `${locked ? 'L' : 'O'}:${sw}x${sh}`;
+  const hit = portalDitherCache.get(key);
+  if (hit) return hit;
+
+  const c = document.createElement('canvas');
+  c.width = sw;
+  c.height = sh;
+  const g = c.getContext('2d');
+  if (g) {
+    g.imageSmoothingEnabled = false;
+    pxStepBand(g, 0, 0, sw, sh, locked ? ['#E11D48', '#881337'] : ['#A7F3D0', '#FDE047'], 6, PX);
+  }
+  portalDitherCache.set(key, c);
   return c;
 }
 
@@ -130,7 +245,7 @@ function drawMossParallax(
 ): void {
   ctx.drawImage(getForestBackdrop(), 0, 0);
 
-  // Subtle biome tint for deeper Pharloom courses (Bonebottom / Marrow / Deep Docks / Boss)
+  // Subtle biome tint for deeper Pharloom courses
   if (scenario === 5) {
     ctx.fillStyle = 'rgba(22, 18, 8, 0.18)';
     ctx.fillRect(0, 0, INNER_W, INNER_H);
@@ -148,129 +263,116 @@ function drawMossParallax(
     ctx.fillRect(0, 0, INNER_W, INNER_H);
   }
 
-  const pondScreenY = levelH <= 540 ? POND_Y : levelH - 44 - camY;
-  const canopyShiftY = -camY * 0.22;
-  const midShiftY = -camY * 0.38;
+  const pondScreenY = snap(levelH <= 540 ? POND_Y : levelH - 44 - camY, PX);
+  const canopyShiftY = snap(-camY * 0.22, PX);
+  const midShiftY = snap(-camY * 0.38, PX);
+  const maxSpireY = Math.min(INNER_H + 80, pondScreenY);
 
-  // Far parallax soft canopy bush domes & distant stalactite spires (0.14x)
-  const farShift = camX * 0.14;
-  const farSpan = 340;
-  const farStart = -((farShift % farSpan) + farSpan) % farSpan;
-  ctx.save();
-  for (let x = farStart - farSpan; x < INNER_W + farSpan; x += farSpan) {
-    // Distant silhouetted spire
-    ctx.fillStyle = 'rgba(13, 45, 27, 0.58)';
-    ctx.beginPath();
-    ctx.moveTo(x + 148, Math.min(INNER_H + 80, pondScreenY));
-    ctx.quadraticCurveTo(x + 162, 180 + canopyShiftY, x + 174, 62 + canopyShiftY);
-    ctx.quadraticCurveTo(x + 186, 180 + canopyShiftY, x + 204, Math.min(INNER_H + 80, pondScreenY));
-    ctx.closePath();
-    ctx.fill();
-
-    // Lush soft distant moss canopy mounds
-    ctx.fillStyle = 'rgba(36, 98, 52, 0.42)';
-    ctx.beginPath();
-    ctx.arc(x + 80, 125 + canopyShiftY, 76, 0, Math.PI * 2);
-    ctx.arc(x + 150, 98 + canopyShiftY, 88, 0, Math.PI * 2);
-    ctx.arc(x + 235, 134 + canopyShiftY, 72, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = 'rgba(72, 152, 72, 0.22)';
-    ctx.beginPath();
-    ctx.arc(x + 150, 82 + canopyShiftY, 54, 0, Math.PI * 2);
-    ctx.arc(x + 280, 178 + canopyShiftY, 62, 0, Math.PI * 2);
-    ctx.fill();
+  // Far parallax cached pixel canopy domes & stalactite spires (0.14x)
+  const farTile = getGroveFarTile();
+  const farStart = -((snap(camX * 0.14, PX) % GROVE_FAR_SPAN + GROVE_FAR_SPAN) % GROVE_FAR_SPAN);
+  const farDrawH = Math.min(GROVE_TILE_H, Math.max(PX, maxSpireY - canopyShiftY));
+  for (let x = farStart; x < INNER_W; x += GROVE_FAR_SPAN) {
+    ctx.drawImage(farTile, 0, 0, GROVE_FAR_SPAN, farDrawH, x, canopyShiftY, GROVE_FAR_SPAN, farDrawH);
   }
-  ctx.restore();
 
-  // Mid parallax hanging cavern vines & dark mossy tree silhouettes (0.34x)
-  const midShift = camX * 0.34;
-  const midSpan = 280;
-  const midStart = -((midShift % midSpan) + midSpan) % midSpan;
-  ctx.save();
-  for (let x = midStart - midSpan; x < INNER_W + midSpan; x += midSpan) {
-    // Dark silhouetted hanging vine leaves from top canopy
-    ctx.strokeStyle = 'rgba(8, 22, 14, 0.72)';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(x + 62, 0);
-    ctx.quadraticCurveTo(x + 54, 72 + midShiftY * 0.4, x + 66, 136 + midShiftY * 0.4);
-    ctx.moveTo(x + 210, 0);
-    ctx.quadraticCurveTo(x + 224, 58 + midShiftY * 0.4, x + 206, 114 + midShiftY * 0.4);
-    ctx.stroke();
-
-    // Mossy background column / canopy arch
-    ctx.fillStyle = 'rgba(15, 48, 28, 0.65)';
-    ctx.beginPath();
-    ctx.moveTo(x - 18, 0);
-    ctx.quadraticCurveTo(x + 24, 180 + midShiftY, x + 6, Math.min(INNER_H + 80, pondScreenY));
-    ctx.lineTo(x + 48, Math.min(INNER_H + 80, pondScreenY));
-    ctx.quadraticCurveTo(x + 36, 170 + midShiftY, x + 66, 0);
-    ctx.closePath();
-    ctx.fill();
+  // Mid parallax cached pixel hanging cavern vines & mossy columns (0.34x)
+  const midTile = getGroveMidTile();
+  const midStart = -((snap(camX * 0.34, PX) % GROVE_MID_SPAN + GROVE_MID_SPAN) % GROVE_MID_SPAN);
+  const midTop = Math.min(0, snap(midShiftY * 0.25, PX));
+  const midDrawH = Math.min(GROVE_TILE_H, Math.max(PX, maxSpireY - midTop));
+  for (let x = midStart; x < INNER_W; x += GROVE_MID_SPAN) {
+    ctx.drawImage(midTile, 0, 0, GROVE_MID_SPAN, midDrawH, x, midTop, GROVE_MID_SPAN, midDrawH);
   }
-  ctx.restore();
 
-  // Floating luminous yellow-mint forest spores
-  ctx.save();
+  // Floating luminous pixel spores (batched, no per-particle save/restore)
+  ctx.fillStyle = '#D9F99D';
+  ctx.globalAlpha = 0.48;
   for (let i = 0; i < 24; i++) {
-    const px = ((i * 173 + tick * (0.28 + (i % 3) * 0.14) - camX * 0.55) % (INNER_W + 40) + INNER_W + 40) % (INNER_W + 40) - 20;
-    const py = ((i * 97 + Math.sin(tick * 0.03 + i) * 18 - camY * 0.5) % (INNER_H - 30) + INNER_H - 30) % (INNER_H - 30) + 15;
-    const alpha = 0.25 + Math.sin(tick * 0.08 + i * 1.7) * 0.2;
-    ctx.fillStyle = i % 3 === 0 ? `rgba(217, 249, 157, ${alpha})` : `rgba(167, 243, 208, ${alpha})`;
-    ctx.beginPath();
-    ctx.arc(px, py, (i % 2) + 1.3, 0, Math.PI * 2);
-    ctx.fill();
+    const sx = snap(((i * 173 + tick * (0.28 + (i % 3) * 0.14) - camX * 0.55) % (INNER_W + 40) + INNER_W + 40) % (INNER_W + 40) - 20, PX);
+    const sy = snap(((i * 97 + Math.sin(tick * 0.03 + i) * 18 - camY * 0.5) % (INNER_H - 30) + INNER_H - 30) % (INNER_H - 30) + 15, PX);
+    if (i % 3 !== 0) continue;
+    ctx.fillRect(sx, sy, PX, PX);
+    if (i % 4 === 0 && ((tick >> 3) + i) % 2 === 0) {
+      ctx.fillRect(sx - PX, sy, PX * 3, PX);
+      ctx.fillRect(sx, sy - PX, PX, PX * 3);
+    }
   }
-  ctx.restore();
+  ctx.fillStyle = '#A7F3D0';
+  for (let i = 0; i < 24; i++) {
+    if (i % 3 === 0) continue;
+    const sx = snap(((i * 173 + tick * (0.28 + (i % 3) * 0.14) - camX * 0.55) % (INNER_W + 40) + INNER_W + 40) % (INNER_W + 40) - 20, PX);
+    const sy = snap(((i * 97 + Math.sin(tick * 0.03 + i) * 18 - camY * 0.5) % (INNER_H - 30) + INNER_H - 30) % (INNER_H - 30) + 15, PX);
+    ctx.fillRect(sx, sy, PX, PX);
+    if (i % 4 === 0 && ((tick >> 3) + i) % 2 === 0) {
+      ctx.fillRect(sx - PX, sy, PX * 3, PX);
+      ctx.fillRect(sx, sy - PX, PX, PX * 3);
+    }
+  }
+  ctx.globalAlpha = 1;
 
-  // Glowing emerald water surface & inked lily pads along the cavern floor!
+  // Pixel-art emerald cavern water surface (cached offscreen dither) & lily pads
   if (pondScreenY < INNER_H) {
-    ctx.save();
-    const waterGrad = ctx.createLinearGradient(0, pondScreenY, 0, INNER_H);
-    waterGrad.addColorStop(0, 'rgba(134, 239, 172, 0.55)');
-    waterGrad.addColorStop(0.22, 'rgba(34, 118, 66, 0.72)');
-    waterGrad.addColorStop(1, 'rgba(8, 28, 17, 0.94)');
-    ctx.fillStyle = waterGrad;
-    ctx.fillRect(0, pondScreenY, INNER_W, INNER_H - pondScreenY);
+    const waterH = Math.min(POND_DITHER_H, INNER_H - pondScreenY);
+    const pondImg = getPondWaterDither();
+    ctx.drawImage(pondImg, 0, 0, INNER_W, waterH, 0, pondScreenY, INNER_W, waterH);
 
-    // Shimmering horizon waterline
-    ctx.strokeStyle = 'rgba(220, 252, 231, 0.75)';
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.moveTo(0, pondScreenY + 0.5);
-    ctx.lineTo(INNER_W, pondScreenY + 0.5);
-    ctx.stroke();
+    // Crisp pixel waterline shimmer
+    ctx.globalAlpha = 0.8;
+    ctx.fillStyle = '#DCFCE7';
+    ctx.fillRect(0, pondScreenY, INNER_W, PX);
+    ctx.globalAlpha = 1;
 
-    // Hand-inked lily pads floating on water
+    // Pixel lily pads floating on water
     const lilyShift = camX * 0.85;
     const lilySpan = 190;
     const lilyStart = -((lilyShift % lilySpan) + lilySpan) % lilySpan;
     for (let x = lilyStart - lilySpan; x < INNER_W + lilySpan; x += lilySpan) {
       for (const [ox, oy, rx, ry] of [
-        [34, 14, 24, 4.2],
-        [112, 24, 34, 5.4],
-        [158, 9, 18, 3.2],
+        [34, 14, 24, 4],
+        [112, 24, 34, 6],
+        [158, 9, 18, 4],
       ]) {
-        const lx = x + ox;
-        const ly = pondScreenY + oy;
-        ctx.fillStyle = '#244A1E';
-        ctx.strokeStyle = '#090D0A';
-        ctx.lineWidth = 1.3;
-        ctx.beginPath();
-        ctx.ellipse(lx, ly, rx, ry, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.strokeStyle = 'rgba(163, 230, 53, 0.5)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.ellipse(lx, ly - 0.6, rx * 0.82, ry * 0.58, 0, Math.PI * 1.1, Math.PI * 1.9);
-        ctx.stroke();
+        const lx = snap(x + ox, PX);
+        const ly = snap(pondScreenY + oy, PX);
+        pxEllipse(ctx, lx, ly, rx, ry, '#244A1E', '#090D0A', PX);
+        pxRect(ctx, lx - rx * 0.55, ly - Math.max(PX, ry - PX), rx * 1.1, PX, '#84CC16', PX);
       }
     }
-    ctx.restore();
   }
+}
+
+function getBakedChitinLeg(h: number, lean: number): { canvas: HTMLCanvasElement; originX: number } {
+  const sh = Math.max(24, snap(h, PX));
+  const leanKey = Math.round(lean * 20);
+  const key = `${sh}:${leanKey}`;
+  const originX = 36;
+  const hit = chitinLegCache.get(key);
+  if (hit) return { canvas: hit, originX };
+
+  const c = document.createElement('canvas');
+  c.width = 72;
+  c.height = sh + 16;
+  const g = c.getContext('2d');
+  if (g) {
+    g.imageSmoothingEnabled = false;
+    const lx = originX;
+    const topY = 4;
+    const footY = topY + sh;
+    const kneeX = lx + lean * 12;
+    const kneeY = topY + sh * 0.48;
+    const tipX = lx + lean * 24;
+
+    pxLine(g, lx, topY + 6, kneeX, kneeY, '#080B09', 7, PX);
+    pxLine(g, kneeX, kneeY, tipX, footY, '#080B09', 7, PX);
+    pxLine(g, lx, topY + 6, kneeX, kneeY, '#3B4442', 4, PX);
+    pxLine(g, kneeX, kneeY, tipX, footY, '#3B4442', 4, PX);
+    pxLine(g, lx - 2, topY + 10, kneeX - 2, kneeY - 2, '#808E8A', 1, PX);
+    pxLine(g, kneeX - 2, kneeY - 2, tipX - 2, footY - 4, '#808E8A', 1, PX);
+    pxEllipse(g, kneeX, kneeY, 8, 4, '#202624', '#080B09', PX);
+  }
+  chitinLegCache.set(key, c);
+  return { canvas: c, originX };
 }
 
 function drawChitinLeg(
@@ -282,51 +384,14 @@ function drawChitinLeg(
   pondWorldY = POND_Y
 ): void {
   const footY = pondWorldY + 26;
-  const kneeX = lx + lean * 12;
-  const kneeY = topY + (footY - topY) * 0.48;
-  const tipX = lx + lean * 24;
-
-  ctx.save();
-  ctx.globalAlpha = alpha;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-
-  // Thick black ink silhouette of segmented chitin insect pillar
-  ctx.strokeStyle = '#080B09';
-  ctx.lineWidth = 14;
-  ctx.beginPath();
-  ctx.moveTo(lx, topY + 6);
-  ctx.lineTo(kneeX, kneeY);
-  ctx.lineTo(tipX, footY);
-  ctx.stroke();
-
-  // Slate metallic carapace sheen
-  ctx.strokeStyle = '#3B4442';
-  ctx.lineWidth = 9;
-  ctx.beginPath();
-  ctx.moveTo(lx, topY + 6);
-  ctx.lineTo(kneeX, kneeY);
-  ctx.lineTo(tipX, footY);
-  ctx.stroke();
-
-  // Specular edge ridge
-  ctx.strokeStyle = '#808E8A';
-  ctx.lineWidth = 2.4;
-  ctx.beginPath();
-  ctx.moveTo(lx - 2, topY + 10);
-  ctx.lineTo(kneeX - 2, kneeY - 2);
-  ctx.lineTo(tipX - 2, footY - 4);
-  ctx.stroke();
-
-  // Joint collar ring
-  ctx.fillStyle = '#202624';
-  ctx.strokeStyle = '#080B09';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.ellipse(kneeX, kneeY, 8.5, 4.5, 0.1 * lean, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-  ctx.restore();
+  const { canvas, originX } = getBakedChitinLeg(footY - topY, lean);
+  if (alpha < 0.99) {
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(canvas, snap(lx - originX, PX), snap(topY - 4, PX));
+    ctx.globalAlpha = 1;
+  } else {
+    ctx.drawImage(canvas, snap(lx - originX, PX), snap(topY - 4, PX));
+  }
 }
 
 function drawMossCap(
@@ -339,81 +404,52 @@ function drawMossCap(
   scenery: Scenery = 'grove'
 ): void {
   const [shadow, base, highlight] = groundColors[scenery];
-  // Draped organic mossy tufts across top edge
-  ctx.save();
+  const sx = snap(x, PX);
+  const sy = snap(y, PX);
+  const sw = snap(w, PX);
   const step = 18;
-  const count = Math.max(2, Math.floor(w / step));
+  const count = Math.max(2, Math.floor(sw / step));
 
-  // Dark moss shadow lip
-  ctx.fillStyle = shadow;
-  ctx.strokeStyle = '#080B09';
-  ctx.lineWidth = 1.8;
-  ctx.beginPath();
-  ctx.moveTo(x - 2, y + 7);
-  for (let i = 0; i <= count; i++) {
-    const px = x + (i / count) * w;
-    const dip = 7 + ((i * 7 + idSeed) % 5);
-    ctx.lineTo(px, y + dip);
-  }
-  ctx.lineTo(x + w + 2, y + 6);
-  ctx.lineTo(x + w, y - 3);
-  ctx.lineTo(x, y - 3);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-
-  // Vibrant mid-moss cushion puffs
-  ctx.fillStyle = base;
+  ctx.save();
+  // Stepped overhanging pixel moss shadow skirt + dark bottom pixel rim
+  pxRect(ctx, sx, sy - PX, sw, PX * 4, shadow, PX);
+  pxRect(ctx, sx - PX, sy + PX * 3, sw + PX * 2, PX, '#080B09', PX);
   for (let i = 0; i < count; i++) {
-    const px = x + ((i + 0.5) / count) * w;
-    const rad = 7 + ((i * 5 + idSeed) % 4);
-    ctx.beginPath();
-    ctx.arc(px, y + 1, rad, Math.PI, Math.PI * 2);
-    ctx.fill();
+    const tx = snap(sx + (i / count) * sw, PX);
+    const tw = Math.max(PX * 3, snap(sw / count, PX));
+    const dip = PX * (1 + ((i * 7 + idSeed) % 3));
+    pxRect(ctx, tx + PX, sy + PX * 3, tw - PX * 2, dip, shadow, PX);
+    pxRect(ctx, tx + PX, sy + PX * 3 + dip, tw - PX * 2, PX, '#080B09', PX);
   }
 
-  // Sunlit bright chartreuse moss highlights
-  ctx.fillStyle = highlight;
+  // Pixel-art moss dome tufts
+  for (let i = 0; i < count; i++) {
+    const mx = sx + ((i + 0.5) / count) * sw;
+    const rad = 6 + ((i * 5 + idSeed) % 4);
+    pxTopDome(ctx, mx, sy + PX, rad, base, PX);
+  }
+
+  // Sunlit bright chartreuse pixel highlights
   for (let i = 0; i < count; i++) {
     if ((i + idSeed) % 2 !== 0) continue;
-    const px = x + ((i + 0.5) / count) * w;
-    ctx.beginPath();
-    ctx.arc(px - 1, y - 1.5, 4.8, Math.PI, Math.PI * 2);
-    ctx.fill();
+    const mx = sx + ((i + 0.5) / count) * sw;
+    pxTopDome(ctx, mx - PX, sy - PX, 4, highlight, PX);
   }
 
-  // Hand-inked curved leaf sprouts growing upward out of the moss
-  if (withSprouts && w >= 72) {
-    const sproutCount = Math.min(3, Math.floor(w / 110) + 1);
+  // Pixel-art leaf sprouts growing out of moss (fast stepped pixels)
+  if (withSprouts && sw >= 72) {
+    const sproutCount = Math.min(3, Math.floor(sw / 110) + 1);
     for (let s = 0; s < sproutCount; s++) {
-      const sx = x + 28 + ((s * 97 + idSeed * 31) % Math.max(24, w - 56));
-      ctx.strokeStyle = '#080B09';
-      ctx.lineWidth = 2.6;
-      ctx.beginPath();
-      ctx.moveTo(sx, y - 1);
-      ctx.quadraticCurveTo(sx + 2, y - 15, sx + 7, y - 24);
-      ctx.stroke();
-
-      ctx.strokeStyle = base;
-      ctx.lineWidth = 1.4;
-      ctx.stroke();
-
-      for (const [ang, len] of [
-        [-0.7, 9],
-        [0.45, 8],
-      ]) {
-        ctx.save();
-        ctx.translate(sx + 4, y - 16);
-        ctx.rotate(ang);
-        ctx.fillStyle = base;
-        ctx.strokeStyle = '#080B09';
-        ctx.lineWidth = 1.4;
-        ctx.beginPath();
-        ctx.ellipse(len * 0.5, 0, len * 0.55, 2.8, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-        ctx.restore();
-      }
+      const lx = snap(sx + 28 + ((s * 97 + idSeed * 31) % Math.max(24, sw - 56)), PX);
+      ctx.fillStyle = '#080B09';
+      ctx.fillRect(lx - PX, sy - 10, PX * 3, 10);
+      ctx.fillRect(lx + PX, sy - 20, PX * 3, 10);
+      ctx.fillStyle = base;
+      ctx.fillRect(lx, sy - 10, PX, 10);
+      ctx.fillRect(lx + PX * 2, sy - 20, PX, 10);
+      // Two crisp pixel leaf clusters
+      pxBorderRect(ctx, lx - 6, sy - 18, 8, 6, highlight, '#080B09', PX);
+      pxBorderRect(ctx, lx + 4, sy - 14, 8, 6, base, '#080B09', PX);
     }
   }
   ctx.restore();
@@ -429,48 +465,28 @@ function drawPlatform(
   scenery: Scenery,
   levelH: number
 ): void {
-  const x = prevPl ? lerp(fromFP(prevPl.x), fromFP(pl.x), alpha) : fromFP(pl.x);
-  const y = prevPl ? lerp(fromFP(prevPl.y), fromFP(pl.y), alpha) : fromFP(pl.y);
-  const w = fromFP(pl.w);
-  const h = fromFP(pl.h);
+  const x = snap(prevPl ? lerp(fromFP(prevPl.x), fromFP(pl.x), alpha) : fromFP(pl.x), PX);
+  const y = snap(prevPl ? lerp(fromFP(prevPl.y), fromFP(pl.y), alpha) : fromFP(pl.y), PX);
+  const w = snap(fromFP(pl.w), PX);
+  const h = snap(fromFP(pl.h), PX);
 
   if (pl.kind === 'moving') {
     const bx = fromFP(pl.baseX) + w * 0.5;
     const by = fromFP(pl.baseY) + h * 0.5;
     const amp = fromFP(pl.amp);
     ctx.save();
-    // Luminous white silk guide filament
-    ctx.strokeStyle = 'rgba(244, 242, 234, 0.35)';
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash([5, 5]);
-    ctx.beginPath();
+    ctx.globalAlpha = 0.45;
     if (pl.axis === 'x') {
-      ctx.moveTo(bx - amp, by);
-      ctx.lineTo(bx + amp, by);
+      pxDashedLine(ctx, bx - amp, by, bx + amp, by, '#F4F2EA', 2, 2, 0, PX);
     } else {
-      ctx.moveTo(bx, by - amp);
-      ctx.lineTo(bx, by + amp);
+      pxDashedLine(ctx, bx, by - amp, bx, by + amp, '#F4F2EA', 2, 2, 0, PX);
     }
-    ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
 
-    // Bone-chitin suspended slab with moss cap
-    ctx.fillStyle = '#48514F';
-    ctx.strokeStyle = '#080B09';
-    ctx.lineWidth = 2.2;
-    ctx.beginPath();
-    ctx.roundRect(x, y, w, h, 4);
-    ctx.fill();
-    ctx.stroke();
-
-    // Ribbed shell notches
-    ctx.strokeStyle = 'rgba(10, 14, 12, 0.55)';
-    ctx.lineWidth = 1.4;
+    pxChamferBox(ctx, x, y, w, h, '#48514F', '#080B09', PX);
+    // Pixel rib notches & subtle bevel
     for (let rx = x + 16; rx < x + w - 10; rx += 18) {
-      ctx.beginPath();
-      ctx.moveTo(rx, y + 6);
-      ctx.lineTo(rx - 2, y + h - 2);
-      ctx.stroke();
+      pxRect(ctx, rx, y + 6, PX, h - 8, '#181E1C', PX);
     }
     drawMossCap(ctx, x, y, w, pl.id, false, scenery);
 
@@ -482,29 +498,15 @@ function drawPlatform(
   }
 
   if (pl.kind === 'oneway') {
-    // Floating Moss Grotto bone-rib ledge (just like the floating ledges in the screenshot!)
     ctx.save();
-    ctx.fillStyle = 'rgba(6, 18, 11, 0.36)';
-    ctx.beginPath();
-    ctx.roundRect(x + 3, y + 6, w, h + 4, 5);
-    ctx.fill();
+    ctx.globalAlpha = 0.36;
+    pxChamferBox(ctx, x + 2, y + 6, w, h + 4, '#06120B', undefined, PX);
+    ctx.globalAlpha = 1;
 
-    ctx.fillStyle = '#4E5754';
-    ctx.strokeStyle = '#080B09';
-    ctx.lineWidth = 2.2;
-    ctx.beginPath();
-    ctx.roundRect(x, y, w, h + 4, 5);
-    ctx.fill();
-    ctx.stroke();
-
-    // Segmented chitin shell ribs
-    ctx.strokeStyle = '#181E1C';
-    ctx.lineWidth = 1.4;
-    for (let rx = x + 14; rx < x + w - 10; rx += 15) {
-      ctx.beginPath();
-      ctx.moveTo(rx, y + 4);
-      ctx.lineTo(rx, y + h + 2);
-      ctx.stroke();
+    pxChamferBox(ctx, x, y, w, h + 4, '#4E5754', '#080B09', PX);
+    pxRect(ctx, x + PX, y + h, w - PX * 2, PX, '#2D3432', PX);
+    for (let rx = x + 14; rx < x + w - 10; rx += 16) {
+      pxRect(ctx, rx, y + 4, PX, h - 2, '#181E1C', PX);
     }
     drawMossCap(ctx, x, y, w, pl.id, w >= 85, scenery);
     ctx.restore();
@@ -514,40 +516,27 @@ function drawPlatform(
   if (pl.kind === 'crumble') {
     if (pl.crumbleState === 2) {
       ctx.save();
-      ctx.strokeStyle = 'rgba(134, 239, 172, 0.35)';
-      ctx.lineWidth = 1.4;
-      ctx.setLineDash([5, 5]);
-      ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+      ctx.globalAlpha = 0.4;
+      pxDashedLine(ctx, x, y, x + w, y, '#86EFAC', 2, 2, 0, PX);
+      pxDashedLine(ctx, x, y + h, x + w, y + h, '#86EFAC', 2, 2, 0, PX);
+      pxDashedLine(ctx, x, y, x, y + h, '#86EFAC', 2, 2, 0, PX);
+      pxDashedLine(ctx, x + w, y, x + w, y + h, '#86EFAC', 2, 2, 0, PX);
       ctx.restore();
       return;
     }
-    const jx = pl.crumbleState === 1 ? (tick % 2 === 0 ? 1 : -1) * 2.2 : 0;
-    const jy = pl.crumbleState === 1 ? (tick % 3 === 0 ? 1 : 0) * 1.4 : 0;
+    const jx = pl.crumbleState === 1 ? (tick % 2 === 0 ? PX : -PX) : 0;
+    const jy = pl.crumbleState === 1 ? (tick % 3 === 0 ? PX : 0) : 0;
     ctx.save();
-    ctx.translate(jx, jy);
-    ctx.fillStyle = pl.crumbleState === 1 ? '#7C4A22' : '#4A4942';
-    ctx.strokeStyle = '#080B09';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.roundRect(x, y, w, h, 4);
-    ctx.fill();
-    ctx.stroke();
-
-    // Glowing amber fissures
-    ctx.strokeStyle = pl.crumbleState === 1 ? '#FDE047' : '#C2781A';
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.moveTo(x + w * 0.3, y + 2);
-    ctx.lineTo(x + w * 0.38, y + h - 2);
-    ctx.moveTo(x + w * 0.68, y + 2);
-    ctx.lineTo(x + w * 0.6, y + h - 2);
-    ctx.stroke();
-    drawMossCap(ctx, x, y, w, pl.id, false, scenery);
+    pxChamferBox(ctx, x + jx, y + jy, w, h, pl.crumbleState === 1 ? '#7C4A22' : '#4A4942', '#080B09', PX);
+    const crackCol = pl.crumbleState === 1 ? '#FDE047' : '#C2781A';
+    pxLine(ctx, x + jx + w * 0.3, y + jy + 2, x + jx + w * 0.38, y + jy + h - 2, crackCol, 1, PX);
+    pxLine(ctx, x + jx + w * 0.68, y + jy + 2, x + jx + w * 0.6, y + jy + h - 2, crackCol, 1, PX);
+    drawMossCap(ctx, x + jx, y + jy, w, pl.id, false, scenery);
     ctx.restore();
     return;
   }
 
-  // Solid mossy chitin platform — ground decks get iconic giant curved chitin legs reaching into the pond!
+  // Solid mossy chitin platform — ground decks get pixel chitin legs into the pond!
   ctx.save();
   const pondWorldY = levelH <= 540 ? POND_Y : levelH - 44;
   const isGroundDeck =
@@ -555,53 +544,32 @@ function drawPlatform(
       ? y + h >= levelH - 4 && h >= 80 && w >= 120
       : y > 260 && y < 440 && h >= 80 && w >= 120;
   if (isGroundDeck) {
-    // Background misty second row of legs
     const legStep = 72;
     for (let lx = x + 38; lx < x + w - 28; lx += legStep) {
       drawChitinLeg(ctx, lx + 16, y + 10, -0.35, 0.45, pondWorldY);
     }
-    // Foreground dark-inked chitin legs
     for (let lx = x + 34; lx < x + w - 24; lx += legStep) {
       drawChitinLeg(ctx, lx, y + 8, 0.45, 1, pondWorldY);
     }
   }
 
-  // Main slate/bone stone slab (tapered organic rock underside on ground decks)
   const slabH = isGroundDeck ? 28 : h;
-  ctx.fillStyle = '#3F4846';
-  ctx.strokeStyle = '#080B09';
-  ctx.lineWidth = 2.4;
-  ctx.beginPath();
-  ctx.roundRect(x, y, w, slabH, isGroundDeck ? 8 : 4);
-  ctx.fill();
-  ctx.stroke();
-
-  // Inner carved chitin/bone segments
-  ctx.strokeStyle = 'rgba(10, 14, 12, 0.52)';
-  ctx.lineWidth = 1.6;
+  pxChamferBox(ctx, x, y, w, slabH, '#3F4846', '#080B09', PX);
+  // Subtle dark bottom stone shadow & vertical pixel segment seams
+  pxRect(ctx, x + PX * 2, y + slabH - PX * 2, w - PX * 4, PX, '#262E2C', PX);
   const segStep = 26;
   for (let rx = x + segStep; rx < x + w - 12; rx += segStep) {
-    ctx.beginPath();
-    ctx.moveTo(rx, y + 5);
-    ctx.lineTo(rx - 2, y + slabH - 3);
-    ctx.stroke();
+    pxRect(ctx, rx, y + 4, PX, slabH - 8, '#202624', PX);
   }
 
-  // Subtle hanging moss vines beneath ground bridges
   if (isGroundDeck) {
-    ctx.fillStyle = groundColors[scenery][0];
+    const vineCol = groundColors[scenery][0];
     for (let vx = x + 22; vx < x + w - 22; vx += 34) {
       const vLen = 14 + ((Math.round(vx) + pl.id * 11) % 22);
-      ctx.beginPath();
-      ctx.moveTo(vx - 4, y + slabH - 2);
-      ctx.lineTo(vx, y + slabH + vLen);
-      ctx.lineTo(vx + 5, y + slabH - 2);
-      ctx.closePath();
-      ctx.fill();
+      pxTri(ctx, vx - 4, y + slabH - 2, vx, y + slabH + vLen, vx + 4, y + slabH - 2, vineCol, undefined, PX);
     }
   }
 
-  // Top lush Moss Grotto cap + leaf sprouts
   drawMossCap(ctx, x, y, w, pl.id, y > 160, scenery);
   ctx.restore();
 }
@@ -614,49 +582,27 @@ function drawCrate(
   showVectors: boolean
 ): void {
   if (!c.active) return;
-  const x = prev ? lerp(fromFP(prev.x), fromFP(c.x), alpha) : fromFP(c.x);
-  const y = prev ? lerp(fromFP(prev.y), fromFP(c.y), alpha) : fromFP(c.y);
-  const w = fromFP(c.w);
-  const h = fromFP(c.h);
+  const x = snap(prev ? lerp(fromFP(prev.x), fromFP(c.x), alpha) : fromFP(c.x), PX);
+  const y = snap(prev ? lerp(fromFP(prev.y), fromFP(c.y), alpha) : fromFP(c.y), PX);
+  const w = snap(fromFP(c.w), PX);
+  const h = snap(fromFP(c.h), PX);
   const speed = Math.abs(fromFP(c.vx));
 
   ctx.save();
   if (speed > 3.2) {
     const dir = c.vx > 0 ? -1 : 1;
-    ctx.strokeStyle = 'rgba(244, 242, 234, 0.72)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(x + (dir < 0 ? 0 : w), y + 6);
-    ctx.lineTo(x + (dir < 0 ? 0 : w) + dir * speed * 2.4, y + 6);
-    ctx.moveTo(x + (dir < 0 ? 0 : w), y + h - 6);
-    ctx.lineTo(x + (dir < 0 ? 0 : w) + dir * speed * 1.9, y + h - 6);
-    ctx.stroke();
+    ctx.globalAlpha = 0.75;
+    pxLine(ctx, x + (dir < 0 ? 0 : w), y + 6, x + (dir < 0 ? 0 : w) + dir * speed * 2.4, y + 6, '#F4F2EA', 1, PX);
+    pxLine(ctx, x + (dir < 0 ? 0 : w), y + h - 6, x + (dir < 0 ? 0 : w) + dir * speed * 1.9, y + h - 6, '#F4F2EA', 1, PX);
+    ctx.globalAlpha = 1;
   }
 
-  // Chitin-bound bell barrel / moss crate
-  ctx.fillStyle = c.hitFlash > 0 ? '#FFFBEB' : speed > 3.2 ? '#D97706' : '#7C5329';
-  ctx.strokeStyle = '#080B09';
-  ctx.lineWidth = 2.2;
-  ctx.beginPath();
-  ctx.roundRect(x, y, w, h, 5);
-  ctx.fill();
-  ctx.stroke();
-
-  // White silk cord binding & bronze cross brace
-  ctx.strokeStyle = '#E7E5E4';
-  ctx.lineWidth = 1.6;
-  ctx.strokeRect(x + 4, y + 4, w - 8, h - 8);
-  ctx.strokeStyle = '#080B09';
-  ctx.beginPath();
-  ctx.moveTo(x + 5, y + 5);
-  ctx.lineTo(x + w - 5, y + h - 5);
-  ctx.moveTo(x + w - 5, y + 5);
-  ctx.lineTo(x + 5, y + h - 5);
-  ctx.stroke();
-
-  // Small moss tuft on crate lid
-  ctx.fillStyle = '#5EAE22';
-  ctx.fillRect(x + 5, y - 2, w - 10, 4);
+  const fill = c.hitFlash > 0 ? '#FFFBEB' : speed > 3.2 ? '#D97706' : '#7C5329';
+  pxChamferBox(ctx, x, y, w, h, fill, '#080B09', PX);
+  pxBorderRect(ctx, x + 4, y + 4, w - 8, h - 8, fill, '#E7E5E4', PX);
+  pxLine(ctx, x + 6, y + 6, x + w - 6, y + h - 6, '#080B09', 1, PX);
+  pxLine(ctx, x + w - 6, y + 6, x + 6, y + h - 6, '#080B09', 1, PX);
+  pxRect(ctx, x + 4, y - PX, w - 8, PX * 2, '#5EAE22', PX);
 
   if (showVectors && (Math.abs(c.vx) > 20 || Math.abs(c.vy) > 20)) {
     drawVectorArrow(ctx, x + w * 0.5, y + h * 0.5, fromFP(c.vx) * 6, fromFP(c.vy) * 6, '#FBBF24');
@@ -672,37 +618,20 @@ function drawHazard(
   tick: number,
   showVectors: boolean
 ): void {
-  const x = prev ? lerp(fromFP(prev.x), fromFP(hz.x), alpha) : fromFP(hz.x);
-  const y = prev ? lerp(fromFP(prev.y), fromFP(hz.y), alpha) : fromFP(hz.y);
-  const w = fromFP(hz.w);
-  const h = fromFP(hz.h);
+  const x = snap(prev ? lerp(fromFP(prev.x), fromFP(hz.x), alpha) : fromFP(hz.x), PX);
+  const y = snap(prev ? lerp(fromFP(prev.y), fromFP(hz.y), alpha) : fromFP(hz.y), PX);
+  const w = snap(fromFP(hz.w), PX);
+  const h = snap(fromFP(hz.h), PX);
 
   if (hz.kind === 'spike') {
-    // Tangled dark-inked thorny bramble spikes (pogoable with Down + Slash!)
     const count = Math.max(2, Math.round(w / 10));
     const sw = w / count;
     ctx.save();
     for (let i = 0; i < count; i++) {
       const sx = x + i * sw;
-      ctx.beginPath();
-      ctx.moveTo(sx - 1, y + h + 1);
-      ctx.quadraticCurveTo(sx + sw * 0.25, y + h * 0.35, sx + sw * 0.5, y - 1);
-      ctx.quadraticCurveTo(sx + sw * 0.75, y + h * 0.4, sx + sw + 1, y + h + 1);
-      ctx.closePath();
-      ctx.fillStyle = '#1E2D1B';
-      ctx.fill();
-      ctx.strokeStyle = '#080B09';
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
-
+      pxTri(ctx, sx, y + h, sx + sw * 0.5, y, sx + sw, y + h, '#1E2D1B', '#080B09', PX);
       // Crimson-rose thorn tip glint
-      ctx.fillStyle = '#E11D48';
-      ctx.beginPath();
-      ctx.moveTo(sx + sw * 0.35, y + 5);
-      ctx.lineTo(sx + sw * 0.5, y);
-      ctx.lineTo(sx + sw * 0.65, y + 5);
-      ctx.closePath();
-      ctx.fill();
+      pxRect(ctx, sx + sw * 0.5 - PX * 0.5, y + PX, PX, PX * 2, '#E11D48', PX);
     }
     if (showVectors) {
       ctx.strokeStyle = 'rgba(225, 29, 72, 0.75)';
@@ -714,96 +643,50 @@ function drawHazard(
   }
 
   if (hz.kind === 'saw') {
-    const cx = x + w * 0.5;
-    const cy = y + h * 0.5;
+    const cx = snap(x + w * 0.5, PX);
+    const cy = snap(y + h * 0.5, PX);
     const r = w * 0.5;
     const bcx = fromFP(hz.baseX) + r;
     const bcy = fromFP(hz.baseY) + r;
     const amp = fromFP(hz.amp);
 
     ctx.save();
-    // Silk track cord
-    ctx.strokeStyle = 'rgba(244, 242, 234, 0.32)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
+    ctx.globalAlpha = 0.36;
     if (hz.axis === 'x') {
-      ctx.moveTo(bcx - amp, bcy);
-      ctx.lineTo(bcx + amp, bcy);
+      pxLine(ctx, bcx - amp, bcy, bcx + amp, bcy, '#F4F2EA', 1, PX);
     } else {
-      ctx.moveTo(bcx, bcy - amp);
-      ctx.lineTo(bcx, bcy + amp);
+      pxLine(ctx, bcx, bcy - amp, bcx, bcy + amp, '#F4F2EA', 1, PX);
     }
-    ctx.stroke();
-
-    // Whirling bone-thorn wheel (pogoable!)
-    ctx.translate(cx, cy);
-    ctx.rotate((hz.spin / 1024) * Math.PI * 2);
-    const teeth = 9;
-    ctx.beginPath();
-    for (let i = 0; i < teeth * 2; i++) {
-      const a = (i / (teeth * 2)) * Math.PI * 2;
-      const rad = i % 2 === 0 ? r + 2.5 : r * 0.68;
-      if (i === 0) ctx.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
-      else ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
-    }
-    ctx.closePath();
-    ctx.fillStyle = '#C9C4B6';
-    ctx.fill();
-    ctx.strokeStyle = '#080B09';
-    ctx.lineWidth = 1.8;
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(0, 0, r * 0.44, 0, Math.PI * 2);
-    ctx.fillStyle = '#9F1239';
-    ctx.fill();
-    ctx.stroke();
+    ctx.globalAlpha = 1;
+    const spinFrame = Math.floor((hz.spin / 1024) * 8);
+    drawPixelSawWheel(ctx, cx, cy, r, spinFrame);
     ctx.restore();
     return;
   }
 
-  // Pulsing Spore / Silk Beam Emitter
-  const cx = x + w * 0.5;
+  // Pulsing Spore / Silk Beam Emitter (pixel-art housings + beam column)
+  const cx = snap(x + w * 0.5, PX);
   ctx.save();
   if (hz.active) {
-    const pulse = 0.85 + Math.sin(tick * 1.2) * 0.15;
-    ctx.fillStyle = `rgba(225, 29, 72, ${0.26 * pulse})`;
-    ctx.fillRect(cx - 11, y, 22, h);
-    ctx.fillStyle = '#E11D48';
-    ctx.fillRect(cx - 4, y, 8, h);
-    ctx.fillStyle = '#FFF1F2';
-    ctx.fillRect(cx - 1.6, y, 3.2, h);
+    ctx.globalAlpha = 0.28;
+    pxRect(ctx, cx - 10, y, 20, h, '#E11D48', PX);
+    ctx.globalAlpha = 1;
+    pxRect(ctx, cx - 4, y, 8, h, '#E11D48', PX);
+    pxRect(ctx, cx - 2, y, 4, h, tick % 2 === 0 ? '#FFF1F2' : '#FDA4AF', PX);
   } else if (hz.warning) {
     const left = hz.period - hz.phase;
     const blink = left < 12 ? tick % 2 === 0 : tick % 6 < 3;
-    ctx.strokeStyle = blink ? '#FDA4AF' : 'rgba(244, 63, 94, 0.5)';
-    ctx.lineWidth = left < 12 ? 2.2 : 1.4;
-    ctx.setLineDash([6, 5]);
-    ctx.beginPath();
-    ctx.moveTo(cx, y);
-    ctx.lineTo(cx, y + h);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.globalAlpha = blink ? 0.9 : 0.45;
+    pxDashedLine(ctx, cx, y, cx, y + h, blink ? '#FDA4AF' : '#F43F5E', 3, 2, tick, PX);
   } else {
-    ctx.strokeStyle = 'rgba(167, 243, 208, 0.2)';
-    ctx.lineWidth = 1;
-    ctx.setLineDash([3, 9]);
-    ctx.beginPath();
-    ctx.moveTo(cx, y);
-    ctx.lineTo(cx, y + h);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.globalAlpha = 0.24;
+    pxDashedLine(ctx, cx, y, cx, y + h, '#A7F3D0', 2, 4, 0, PX);
   }
 
-  ctx.fillStyle = '#1E2422';
-  ctx.strokeStyle = '#080B09';
-  ctx.lineWidth = 1.6;
-  ctx.fillRect(cx - 9, y - 6, 18, 9);
-  ctx.strokeRect(cx - 9, y - 6, 18, 9);
-  ctx.fillRect(cx - 9, y + h - 3, 18, 9);
-  ctx.strokeRect(cx - 9, y + h - 3, 18, 9);
-  ctx.fillStyle = hz.active ? '#FB7185' : hz.warning ? '#FDE047' : '#4ADE80';
-  ctx.fillRect(cx - 4, y - 2, 8, 3);
+  ctx.globalAlpha = 1;
+  pxBorderRect(ctx, cx - 10, y - 6, 20, 10, '#1E2422', '#080B09', PX);
+  pxBorderRect(ctx, cx - 10, y + h - 4, 20, 10, '#1E2422', '#080B09', PX);
+  pxRect(ctx, cx - 4, y - 2, 8, PX * 2, hz.active ? '#FB7185' : hz.warning ? '#FDE047' : '#4ADE80', PX);
   ctx.restore();
 }
 
@@ -816,87 +699,39 @@ function drawDrone(
   showVectors: boolean
 ): void {
   if (!d.alive) return;
-  const x = prev ? lerp(fromFP(prev.x), fromFP(d.x), alpha) : fromFP(d.x);
-  const y = prev ? lerp(fromFP(prev.y), fromFP(d.y), alpha) : fromFP(d.y);
-  const w = fromFP(d.w);
-  const h = fromFP(d.h);
+  const x = snap(prev ? lerp(fromFP(prev.x), fromFP(d.x), alpha) : fromFP(d.x), PX);
+  const y = snap(prev ? lerp(fromFP(prev.y), fromFP(d.y), alpha) : fromFP(d.y), PX);
+  const w = snap(fromFP(d.w), PX);
+  const h = snap(fromFP(d.h), PX);
   const dir = d.vx >= 0 ? 1 : -1;
 
   ctx.save();
-  // Mossy Carapace Beetle Bug!
-  const bob = Math.sin(tick * 0.3 + d.id) * 1.1;
-
-  // Tiny bug legs scuttling
-  ctx.strokeStyle = '#080B09';
-  ctx.lineWidth = 2;
-  const scuttle = Math.sin(tick * 0.55 + d.id) * 2.5;
-  for (const lx of [x + 6, x + w * 0.5, x + w - 6]) {
-    ctx.beginPath();
-    ctx.moveTo(lx, y + h - 6);
-    ctx.lineTo(lx + scuttle, y + h);
-    ctx.stroke();
-  }
-
-  // Dark inked beetle carapace
-  ctx.fillStyle = '#2A332E';
-  ctx.strokeStyle = '#080B09';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(x + w * 0.5, y + h - 5 + bob, w * 0.5, Math.PI, Math.PI * 2);
-  ctx.lineTo(x + w, y + h - 4 + bob);
-  ctx.lineTo(x, y + h - 4 + bob);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-
-  // Mossy tuft on beetle shell
-  ctx.fillStyle = '#5EAE22';
-  ctx.beginPath();
-  ctx.arc(x + w * 0.5 - dir * 3, y + 6 + bob, 6, Math.PI, Math.PI * 2);
-  ctx.fill();
-
-  // Pale bone horn + glowing amber-crimson eye
-  ctx.fillStyle = '#E7E5D8';
-  ctx.beginPath();
-  ctx.moveTo(dir > 0 ? x + w - 3 : x + 3, y + h - 9 + bob);
-  ctx.lineTo(dir > 0 ? x + w + 4 : x - 4, y + h - 13 + bob);
-  ctx.lineTo(dir > 0 ? x + w - 5 : x + 5, y + h - 6 + bob);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.fillStyle = '#F43F5E';
-  ctx.beginPath();
-  ctx.arc(dir > 0 ? x + w - 7 : x + 7, y + h - 9 + bob, 2.5, 0, Math.PI * 2);
-  ctx.fill();
+  const bob = Math.round(Math.sin(tick * 0.3 + d.id)) * PX * 0.5;
+  const scuttleFrame = Math.floor(tick / 6 + d.id);
+  drawPixelBeetle(ctx, x, y, w, h, dir, scuttleFrame, bob);
 
   if (showVectors) {
     drawVectorArrow(ctx, x + w * 0.5, y + h * 0.5, fromFP(d.vx) * 12, 0, '#FB7185');
   }
 
-  // Stab leaves a cyan thread knot until Slash consumes the mark.
+  // Pixel diamond Stab thread mark
   if (d.markTicks > 0) {
-    ctx.save();
-    ctx.translate(x + w / 2, y - 19);
-    ctx.rotate(Math.PI / 4);
-    ctx.fillStyle = '#09222C';
-    ctx.fillRect(-4, -4, 8, 8);
-    ctx.strokeStyle = SKILL_COLORS[Skill.Stab];
-    ctx.lineWidth = 1.6;
-    ctx.strokeRect(-3, -3, 6, 6);
-    ctx.restore();
+    const mx = snap(x + w * 0.5, PX);
+    const my = snap(y - 18, PX);
+    pxRect(ctx, mx - PX * 2, my - PX * 2, PX * 4, PX * 4, '#09222C', PX);
+    pxRect(ctx, mx - PX * 3, my, PX * 6, PX, SKILL_COLORS[Skill.Stab], PX);
+    pxRect(ctx, mx, my - PX * 3, PX, PX * 6, SKILL_COLORS[Skill.Stab], PX);
   }
-  // Deterministic tiered HP + poise bar for armored moss-bugs
+
+  // Crisp pixel HP + poise bar
   if (d.hp < d.maxHp || d.staggerTicks > 0) {
-    const barW = w + 8;
-    const bx = x - 4;
-    const by = y - 8;
-    ctx.fillStyle = 'rgba(6,16,10,0.78)';
-    ctx.fillRect(bx, by, barW, 3.5);
-    ctx.fillStyle = d.staggerTicks > 0 ? '#FDE047' : '#4ADE80';
-    ctx.fillRect(bx, by, barW * Math.max(0, d.hp / d.maxHp), 3.5);
+    const barW = snap(w + 8, PX);
+    const bx = snap(x - 4, PX);
+    const by = snap(y - 8, PX);
+    pxRect(ctx, bx, by, barW, PX * 2, '#06100A', PX);
+    pxRect(ctx, bx, by, Math.max(PX, barW * Math.max(0, d.hp / d.maxHp)), PX * 2, d.staggerTicks > 0 ? '#FDE047' : '#4ADE80', PX);
     if (d.staggerTicks > 0) {
-      ctx.fillStyle = 'rgba(253,224,71,0.35)';
-      ctx.fillRect(bx, by - 3, barW * Math.min(1, d.staggerTicks / 72), 1.5);
+      pxRect(ctx, bx, by - PX * 2, barW * Math.min(1, d.staggerTicks / 72), PX, '#FEF08A', PX);
     }
   }
   ctx.restore();
@@ -911,175 +746,129 @@ function drawBoss(
   showVectors: boolean
 ): void {
   if (!b.alive) return;
-  const x = prev ? lerp(fromFP(prev.x), fromFP(b.x), alpha) : fromFP(b.x);
-  const y = prev ? lerp(fromFP(prev.y), fromFP(b.y), alpha) : fromFP(b.y);
-  const w = fromFP(b.w);
-  const h = fromFP(b.h);
-  const floorY = fromFP(b.floorY);
-  const cx = x + w * 0.5;
-  const cy = y + h * 0.5;
+  const x = snap(prev ? lerp(fromFP(prev.x), fromFP(b.x), alpha) : fromFP(b.x), PX);
+  const y = snap(prev ? lerp(fromFP(prev.y), fromFP(b.y), alpha) : fromFP(b.y), PX);
+  const w = snap(fromFP(b.w), PX);
+  const h = snap(fromFP(b.h), PX);
+  const floorY = snap(fromFP(b.floorY), PX);
+  const cx = snap(x + w * 0.5, PX);
+  const cy = snap(y + h * 0.5, PX);
 
   const phaseGlow = b.warden ? '#E9B5FF' : b.phase === 3 ? '#FB7185' : b.phase === 2 ? '#F59E0B' : '#4ADE80';
   const isStunned = b.action === 'stunned';
   const isWindup = b.action === 'charge_windup' || b.action === 'leap_windup';
-  const shakeX = isWindup ? (tick % 2 === 0 ? 2.5 : -2.5) : 0;
+  const shakeX = isWindup ? (tick % 2 === 0 ? PX : -PX) : 0;
   const flash = b.hitFlashTicks > 0 && tick % 2 === 0;
   const invBlink = b.invulnTicks > 0 && !flash && Math.floor(b.invulnTicks / 4) % 2 === 0;
 
   ctx.save();
 
-  // Floor telegraphs
+  // Pixel floor telegraphs
   if (b.action === 'charge_windup') {
     const reach = b.facing * 240;
-    ctx.strokeStyle = 'rgba(251, 113, 133, 0.78)';
-    ctx.lineWidth = 2.5;
-    ctx.setLineDash([8, 6]);
-    ctx.beginPath();
-    ctx.moveTo(cx, y + h - 22);
-    ctx.lineTo(cx + reach, y + h - 22);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.globalAlpha = 0.85;
+    pxDashedLine(ctx, cx, y + h - 22, cx + reach, y + h - 22, '#FB7185', 4, 3, tick, PX);
+    ctx.globalAlpha = 1;
     drawVectorArrow(ctx, cx + b.facing * 42, y + h - 22, b.facing * 44, 0, '#FB7185');
   } else if (b.action === 'leap_windup' || b.action === 'leap') {
     const tx = fromFP(b.targetX) + w * 0.5;
-    ctx.strokeStyle = 'rgba(251, 113, 133, 0.72)';
-    ctx.lineWidth = 2.2;
-    ctx.setLineDash([5, 5]);
-    ctx.beginPath();
-    ctx.ellipse(tx, floorY - 2, w * 0.56, 7, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.globalAlpha = 0.8;
+    pxEllipseRing(ctx, tx, floorY - 2, w * 0.56, 7, '#FB7185', true, PX);
+    ctx.globalAlpha = 1;
   }
 
-  // Shadow
+  // Ground pixel shadow
   const heightAbove = Math.max(0, floorY - (y + h));
   const shadowScale = Math.max(0.35, 1 - heightAbove / 280);
-  ctx.fillStyle = `rgba(6, 16, 10, ${0.42 * shadowScale})`;
-  ctx.beginPath();
-  ctx.ellipse(cx, floorY + 2, w * 0.58 * shadowScale, 6 * shadowScale, 0, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.globalAlpha = 0.42 * shadowScale;
+  pxEllipse(ctx, cx, floorY + 2, w * 0.56 * shadowScale, 6 * shadowScale, '#06100A', undefined, PX);
+  ctx.globalAlpha = invBlink ? 0.65 : 1;
 
-  ctx.translate(shakeX, 0);
-  if (invBlink) ctx.globalAlpha = 0.65;
+  const sx = x + shakeX;
+  const scx = cx + shakeX;
+  const stride = b.action === 'stalk' || b.action === 'charge' ? Math.round(Math.sin(tick * 0.36) * 3) * PX : 0;
+  const crouch = b.action === 'leap_windup' ? 8 : isStunned ? 4 : 0;
 
-  const stride = b.action === 'stalk' || b.action === 'charge' ? Math.sin(tick * 0.36) * 7 : 0;
-  const crouch = b.action === 'leap_windup' ? 8 : isStunned ? 5 : 0;
-
-  // Heavy chitin beetle legs
-  ctx.strokeStyle = '#080B09';
-  ctx.lineWidth = 10;
-  ctx.lineCap = 'round';
+  // Heavy articulated pixel chitin legs
   for (const [ox, dir] of [
     [16 + stride, -1],
     [w - 16 - stride, 1],
   ]) {
-    ctx.beginPath();
-    ctx.moveTo(x + ox, y + h - 24);
-    ctx.lineTo(x + ox + dir * 10, y + h - 10);
-    ctx.lineTo(x + ox + dir * 4, y + h);
-    ctx.stroke();
+    pxLine(ctx, sx + ox, y + h - 24, sx + ox + dir * 10, y + h - 10, '#080B09', 5, PX);
+    pxLine(ctx, sx + ox + dir * 10, y + h - 10, sx + ox + dir * 4, y + h, '#080B09', 5, PX);
+    pxLine(ctx, sx + ox, y + h - 24, sx + ox + dir * 10, y + h - 10, '#3B4442', 2, PX);
   }
 
-  // Twin curved pale bone horns
-  ctx.fillStyle = flash ? '#FFFFFF' : '#E5E0D2';
-  ctx.strokeStyle = '#080B09';
-  ctx.lineWidth = 2.2;
-  ctx.beginPath();
-  ctx.moveTo(x + 12, y + 14 + crouch);
-  ctx.quadraticCurveTo(x - 10, y - 4 + crouch, x - 6, y - 18 + crouch);
-  ctx.quadraticCurveTo(x + 12, y - 8 + crouch, x + 26, y + 6 + crouch);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
+  // Twin curved pixel bone horns
+  drawPixelBossHorn(ctx, sx - 8, y - 16 + crouch, false, flash);
+  drawPixelBossHorn(ctx, sx + w - 16, y - 16 + crouch, true, flash);
 
-  ctx.beginPath();
-  ctx.moveTo(x + w - 12, y + 14 + crouch);
-  ctx.quadraticCurveTo(x + w + 10, y - 4 + crouch, x + w + 6, y - 18 + crouch);
-  ctx.quadraticCurveTo(x + w - 12, y - 8 + crouch, x + w - 26, y + 6 + crouch);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
+  // Giant pixel-bordered Moss Titan / Warden carapace body
+  const bodyCol = flash ? '#FFFFFF' : b.warden ? '#49325D' : '#26332D';
+  const shadeCol = flash ? '#FFFFFF' : b.warden ? '#311E42' : '#18221D';
+  pxChamferBox(ctx, sx + 2, y + 6 + crouch, w - 4, h - 18 - crouch * 0.4, bodyCol, '#080B09', PX);
+  // Armored bevel bands
+  pxRect(ctx, sx + 6, y + 10 + crouch, w - 12, PX * 2, flash ? '#FFFFFF' : b.warden ? '#664582' : '#3C4E46', PX);
+  pxRect(ctx, sx + 6, y + h - 22 + crouch * 0.4, w - 12, PX * 3, shadeCol, PX);
 
-  // Giant rounded Moss Titan carapace body
-  ctx.fillStyle = flash ? '#FFFFFF' : b.warden ? '#49325D' : '#26332D';
-  ctx.strokeStyle = '#080B09';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.roundRect(x + 2, y + 6 + crouch, w - 4, h - 18 - crouch * 0.4, 20);
-  ctx.fill();
-  ctx.stroke();
-
-  // Lush moss crest & vulnerable pogo crown weakspot!
+  // Moss crest or Warden pixel spore crown
   if (b.warden) {
-    // A crown of luminous spores distinguishes the ranged Warden from the Titan.
     for (let i = -2; i <= 2; i++) {
-      const sx = cx + i * 10;
-      const sy = y - 16 + Math.abs(i) * 5 + crouch + Math.sin(tick * 0.08 + i) * 2;
-      ctx.strokeStyle = '#C084FC';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(cx + i * 6, y + 8 + crouch);
-      ctx.lineTo(sx, sy);
-      ctx.stroke();
-      ctx.fillStyle = '#F0ABFC';
-      ctx.strokeStyle = '#170E26';
-      ctx.beginPath();
-      ctx.arc(sx, sy, 5 - Math.abs(i) * 0.7, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+      const spx = scx + i * 10;
+      const spy = y - 16 + Math.abs(i) * 5 + crouch + Math.round(Math.sin(tick * 0.08 + i) * 2);
+      pxLine(ctx, scx + i * 6, y + 8 + crouch, spx, spy, '#C084FC', 1, PX);
+      pxDisc(ctx, spx, spy, 5 - Math.abs(i) * 0.6, '#F0ABFC', '#170E26', PX);
     }
   } else {
-    drawMossCap(ctx, x + 12, y + 6 + crouch, w - 24, b.id, false);
+    drawMossCap(ctx, sx + 12, y + 6 + crouch, w - 24, b.id, false);
   }
-  ctx.fillStyle = isStunned ? (tick % 6 < 3 ? '#FDE047' : '#A7F3D0') : phaseGlow;
-  ctx.strokeStyle = '#080B09';
-  ctx.lineWidth = 1.8;
-  ctx.beginPath();
-  ctx.ellipse(cx, y + 4 + crouch, 14, 5, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
 
-  // Rotating glowing silk-core seal in torso
-  ctx.save();
-  ctx.translate(cx, y + h - 32 + crouch * 0.3);
-  ctx.rotate((b.gearAngle / 1024) * Math.PI * 2);
-  ctx.strokeStyle = isStunned ? '#A7F3D0' : phaseGlow;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(0, 0, 11, 0, Math.PI * 2);
-  ctx.moveTo(-11, 0);
-  ctx.lineTo(11, 0);
-  ctx.moveTo(0, -11);
-  ctx.lineTo(0, 11);
-  ctx.stroke();
-  ctx.restore();
+  // Vulnerable pixel pogo crown weakspot
+  pxEllipse(
+    ctx,
+    scx,
+    y + 4 + crouch,
+    14,
+    5,
+    isStunned ? (tick % 6 < 3 ? '#FDE047' : '#A7F3D0') : phaseGlow,
+    '#080B09',
+    PX
+  );
 
-  // Deep shadow face mask & luminous eyes
-  const eyeShift = b.facing * 5;
-  ctx.fillStyle = '#0B100D';
-  ctx.beginPath();
-  ctx.roundRect(x + 14, y + 18 + crouch, w - 28, 16, 6);
-  ctx.fill();
-  ctx.fillStyle = isStunned ? '#FDE047' : phaseGlow;
-  ctx.beginPath();
-  ctx.ellipse(cx - 10 + eyeShift, y + 26 + crouch, 5, 3.2, -0.2, 0, Math.PI * 2);
-  ctx.ellipse(cx + 10 + eyeShift, y + 26 + crouch, 5, 3.2, 0.2, 0, Math.PI * 2);
-  ctx.fill();
+  // Rotating pixel silk-core seal in torso
+  const sealCx = scx;
+  const sealCy = snap(y + h - 32 + crouch * 0.3, PX);
+  const sealCol = isStunned ? '#A7F3D0' : phaseGlow;
+  pxEllipseRing(ctx, sealCx, sealCy, 11, 11, sealCol, false, PX);
+  const ang = (b.gearAngle / 1024) * Math.PI * 2;
+  const dx1 = Math.cos(ang) * 10;
+  const dy1 = Math.sin(ang) * 10;
+  const dx2 = -dy1;
+  const dy2 = dx1;
+  pxLine(ctx, sealCx - dx1, sealCy - dy1, sealCx + dx1, sealCy + dy1, sealCol, 1, PX);
+  pxLine(ctx, sealCx - dx2, sealCy - dy2, sealCx + dx2, sealCy + dy2, sealCol, 1, PX);
+
+  // Deep pixel visor & glowing eyes
+  const eyeShift = b.facing * 4;
+  pxChamferBox(ctx, sx + 14, y + 18 + crouch, w - 28, 16, '#0B100D', undefined, PX);
+  const eyeCol = isStunned ? '#FDE047' : phaseGlow;
+  pxEllipse(ctx, scx - 10 + eyeShift, y + 26 + crouch, 5, 3, eyeCol, undefined, PX);
+  pxEllipse(ctx, scx + 10 + eyeShift, y + 26 + crouch, 5, 3, eyeCol, undefined, PX);
 
   if (isStunned) {
     ctx.globalAlpha = 0.95;
     ctx.font = '700 9.5px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
     ctx.fillStyle = '#A7F3D0';
-    ctx.fillText('▼ POGO / SLASH 2× ▼', cx, y - 20 + Math.sin(tick * 0.4) * 2.5);
+    ctx.fillText('▼ POGO / SLASH 2× ▼', scx, y - 20 + Math.sin(tick * 0.4) * 2.5);
   }
 
   if (showVectors) {
     ctx.globalAlpha = 1;
     ctx.strokeStyle = '#4ADE80';
     ctx.lineWidth = 1.4;
-    ctx.strokeRect(x, y, w, h);
-    drawVectorArrow(ctx, cx, cy, fromFP(b.vx) * 7, fromFP(b.vy) * 5, '#4ADE80');
+    ctx.strokeRect(sx, y, w, h);
+    drawVectorArrow(ctx, scx, cy, fromFP(b.vx) * 7, fromFP(b.vy) * 5, '#4ADE80');
   }
 
   ctx.restore();
@@ -1093,57 +882,26 @@ function drawBossProjectile(
   tick: number
 ): void {
   if (!pr.active) return;
-  const x = prev ? lerp(fromFP(prev.x), fromFP(pr.x), alpha) : fromFP(pr.x);
-  const y = prev ? lerp(fromFP(prev.y), fromFP(pr.y), alpha) : fromFP(pr.y);
-  const w = fromFP(pr.w);
-  const h = fromFP(pr.h);
+  const x = snap(prev ? lerp(fromFP(prev.x), fromFP(pr.x), alpha) : fromFP(pr.x), PX);
+  const y = snap(prev ? lerp(fromFP(prev.y), fromFP(pr.y), alpha) : fromFP(pr.y), PX);
+  const w = snap(fromFP(pr.w), PX);
+  const h = snap(fromFP(pr.h), PX);
   const dir = pr.vx >= 0 ? 1 : -1;
 
   ctx.save();
   if (pr.kind === 'shockwave') {
     const pulse = 0.85 + Math.sin(tick * 0.7 + pr.id) * 0.15;
-    ctx.fillStyle = '#E11D48';
-    ctx.strokeStyle = '#080B09';
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.moveTo(x, y + h);
-    ctx.lineTo(dir > 0 ? x + w * 0.75 : x + w * 0.25, y - 3 * pulse);
-    ctx.lineTo(x + w, y + h);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = '#FEF08A';
-    ctx.beginPath();
-    ctx.moveTo(x + 5, y + h - 1);
-    ctx.lineTo(dir > 0 ? x + w * 0.66 : x + w * 0.34, y + 5);
-    ctx.lineTo(x + w - 5, y + h - 1);
-    ctx.closePath();
-    ctx.fill();
+    const tipX = dir > 0 ? x + w * 0.75 : x + w * 0.25;
+    pxTri(ctx, x, y + h, tipX, y - 3 * pulse, x + w, y + h, '#E11D48', '#080B09', PX);
+    pxTri(ctx, x + 4, y + h - 2, dir > 0 ? x + w * 0.66 : x + w * 0.34, y + 6, x + w - 4, y + h - 2, '#FEF08A', undefined, PX);
   } else {
-    // Glowing spore-silk bolt (can be Needle Parried!)
-    const cx = x + w * 0.5;
-    const cy = y + h * 0.5;
-    if (pr.vy) {
-      ctx.translate(cx, cy);
-      ctx.rotate(Math.atan2(pr.vy * dir, Math.abs(pr.vx)));
-      ctx.translate(-cx, -cy);
-    }
-    ctx.fillStyle = pr.vy ? 'rgba(216, 180, 254, 0.5)' : 'rgba(244, 63, 94, 0.35)';
-    ctx.beginPath();
-    ctx.ellipse(cx - dir * 5, cy, w * 0.75, h * 0.65, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = pr.vy ? '#E879F9' : '#FB7185';
-    ctx.strokeStyle = '#080B09';
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.roundRect(x, y, w, h, 5);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = '#FFFBEB';
-    ctx.fillRect(cx - 4 + dir * 2, cy - 2, 8, 4);
+    const cx = snap(x + w * 0.5, PX);
+    const cy = snap(y + h * 0.5, PX);
+    ctx.globalAlpha = 0.42;
+    pxEllipse(ctx, cx - dir * 6, cy, w * 0.65, h * 0.55, pr.vy ? '#D8B4FE' : '#F43F5E', undefined, PX);
+    ctx.globalAlpha = 1;
+    pxChamferBox(ctx, x, y, w, h, pr.vy ? '#E879F9' : '#FB7185', '#080B09', PX);
+    pxRect(ctx, cx - 4 + dir * 2, cy - 2, 8, 4, '#FFFBEB', PX);
   }
   ctx.restore();
 }
@@ -1178,26 +936,9 @@ function drawVectorArrow(
   ctx.restore();
 }
 
-// The same woven knot marks the next attachment and the active pivot.
+// The same woven pixel knot marks the next attachment and the active pivot.
 function drawSilkKnot(ctx: CanvasRenderingContext2D, x: number, y: number, size: number): void {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(size, size);
-  ctx.strokeStyle = '#C4B5FD';
-  ctx.lineWidth = 1.6;
-  ctx.fillStyle = '#301C52';
-  for (let i = 0; i < 3; i++) {
-    ctx.rotate(Math.PI / 3);
-    ctx.beginPath();
-    ctx.ellipse(0, 0, 5, 11, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-  }
-  ctx.fillStyle = '#FAF5FF';
-  ctx.beginPath();
-  ctx.arc(0, 0, 3, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
+  drawPixelSilkKnotSprite(ctx, x, y, size < 0.7);
 }
 
 function drawSilkLine(ctx: CanvasRenderingContext2D, state: SimState, cx: number, cy: number): void {
@@ -1210,56 +951,35 @@ function drawSilkLine(ctx: CanvasRenderingContext2D, state: SimState, cx: number
 
   if (p.silkLine) {
     ctx.save();
-    // Reach up beside the mask. Keep the glove on the line as the cloak tilts.
     const handX = cx + Math.sin(angle) * 14 + Math.cos(angle) * p.facing * 12;
     const handY = cy - Math.cos(angle) * 14 + Math.sin(angle) * p.facing * 12;
-    ctx.strokeStyle = '#080A09';
-    ctx.lineWidth = 3.5;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.lineTo(handX, handY);
-    ctx.stroke();
-    ctx.translate(x, y);
-    ctx.rotate(Math.atan2(handY - y, handX - x));
-    const len = Math.hypot(handX - x, handY - y);
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(len, 0);
-    ctx.strokeStyle = '#301C52';
-    ctx.lineWidth = 3.8;
-    ctx.stroke();
-    ctx.strokeStyle = '#FAF5FF';
-    ctx.lineWidth = 1.7;
-    ctx.stroke();
+    pxLine(ctx, cx, cy, handX, handY, '#080A09', 2, PX);
+    pxLine(ctx, x, y, handX, handY, '#301C52', 2, PX);
+    pxLine(ctx, x, y, handX, handY, '#FAF5FF', 1, PX);
+
+    // Pixel harmonic ripples & traveling silk sheen dots
+    const dx = handX - x;
+    const dy = handY - y;
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = -dy / len;
+    const ny = dx / len;
     for (const side of [-1, 1]) {
-      ctx.beginPath();
-      for (let i = 0; i <= 60; i++) {
-        const t = i / 60;
-        ctx.lineTo(len * t, side * 3 * Math.sin(t * Math.PI) * Math.sin(t * 32 + state.tick * 0.26));
+      for (let i = 0; i <= 20; i++) {
+        const t = i / 20;
+        const off = side * 3 * Math.sin(t * Math.PI) * Math.sin(t * 32 + state.tick * 0.26);
+        pxRect(ctx, x + dx * t + nx * off, y + dy * t + ny * off, PX, PX, '#C4B5FD', PX);
       }
-      ctx.strokeStyle = '#C4B5FD';
-      ctx.lineWidth = 1;
-      ctx.stroke();
     }
-    ctx.fillStyle = '#FFFFFF';
     for (let i = 0; i < 3; i++) {
       const t = ((state.tick + i * 12) % 36) / 36;
-      ctx.beginPath();
-      ctx.ellipse(len * (1 - t), 0, 6, 2, 0, 0, Math.PI * 2);
-      ctx.fill();
+      pxRect(ctx, x + dx * (1 - t) - PX, y + dy * (1 - t) - PX, PX * 2, PX * 2, '#FFFFFF', PX);
     }
     ctx.restore();
     drawSilkKnot(ctx, handX, handY, 0.43);
   } else {
     ctx.save();
-    ctx.setLineDash([2, 10]);
-    ctx.lineDashOffset = state.tick % 12;
-    ctx.strokeStyle = 'rgba(221,214,254,0.45)';
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.lineTo(x, y);
-    ctx.stroke();
+    ctx.globalAlpha = 0.52;
+    pxDashedLine(ctx, cx, cy, x, y, '#DDD6FE', 1, 4, state.tick % 12, PX);
     ctx.restore();
   }
 }
@@ -1278,135 +998,97 @@ function drawSkillAttack(
   tick: number
 ): void {
   ctx.save();
-  ctx.translate(cx, cy);
 
   if (skill === Skill.Swing) {
-    // The two luminous arcs trace the cutting edge around the swinging player.
-    ctx.rotate(tick * 0.24 * facing);
-    ctx.lineCap = 'round';
+    // Twin rotating pixel vortex arcs
+    const baseA = tick * 0.24 * facing;
     for (let i = 0; i < 2; i++) {
-      ctx.rotate(Math.PI);
-      ctx.beginPath();
-      ctx.arc(0, 0, 29, -2.4, 0);
-      ctx.strokeStyle = 'rgba(167,139,250,0.42)';
-      ctx.lineWidth = 5;
-      ctx.stroke();
-      ctx.strokeStyle = '#EDE9FE';
-      ctx.lineWidth = 1.4;
-      ctx.stroke();
-      ctx.fillStyle = '#FFFFFF';
-      ctx.beginPath();
-      ctx.ellipse(29, 0, 2, 5, 0, 0, Math.PI * 2);
-      ctx.fill();
+      const startA = baseA + i * Math.PI;
+      for (let s = 0; s < 12; s++) {
+        const a = startA - (s / 12) * 2.3;
+        const wx = cx + Math.cos(a) * 29;
+        const wy = cy + Math.sin(a) * 29;
+        ctx.globalAlpha = 0.45;
+        pxRect(ctx, wx - PX, wy - PX, PX * 2, PX * 2, '#A78BFA', PX);
+        ctx.globalAlpha = 1;
+        pxRect(ctx, wx, wy, PX, PX, s < 2 ? '#FFFFFF' : '#EDE9FE', PX);
+      }
     }
     ctx.restore();
     return;
   }
-  if (skill === Skill.Stab) {
-    // ── NEEDLE: Narrow high-speed piercing thrust / lance (white + cyan trail) ──
-    if (dir === 1) {
-      ctx.rotate(-Math.PI / 2);
-    } else if (dir === 2) {
-      ctx.rotate(facing > 0 ? Math.PI * 0.34 : Math.PI * 0.66);
-    } else {
-      if (facing < 0) ctx.scale(-1, 1);
-      const stepTilt = comboStep === 1 ? -0.07 : comboStep === 2 ? 0.06 : 0;
-      ctx.rotate(stepTilt);
-    }
 
+  if (skill === Skill.Stab) {
+    // Crisp pixel piercing Needle lance
+    const ang =
+      dir === 1
+        ? -Math.PI / 2
+        : dir === 2
+          ? facing > 0
+            ? Math.PI * 0.34
+            : Math.PI * 0.66
+          : facing < 0
+            ? Math.PI + (comboStep === 1 ? 0.07 : comboStep === 2 ? -0.06 : 0)
+            : comboStep === 1
+              ? -0.07
+              : comboStep === 2
+                ? 0.06
+                : 0;
+    const cos = Math.cos(ang);
+    const sin = Math.sin(ang);
+    const perpX = -sin;
+    const perpY = cos;
     const t = Math.max(0, Math.min(1, activeTicks / Math.max(1, maxActiveTicks)));
     const reach = (comboStep === 2 ? 62 : 56) * (0.72 + 0.28 * Math.sin((1 - t) * Math.PI));
+
     ctx.globalAlpha = Math.min(1, t * 1.55);
+    pxLine(ctx, cx, cy, cx + cos * reach, cy + sin * reach, '#38BDF8', 3, PX);
+    pxLine(ctx, cx + cos * 2, cy + sin * 2, cx + cos * reach, cy + sin * reach, '#FFFFFF', 1, PX);
 
-    // Outer cyan plasma wake
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.38)';
-    ctx.beginPath();
-    ctx.moveTo(-4, 0);
-    ctx.lineTo(14, -7.5 * t - 1.5);
-    ctx.lineTo(reach + 6, 0);
-    ctx.lineTo(14, 7.5 * t + 1.5);
-    ctx.closePath();
-    ctx.fill();
+    // Split-air pixel whiskers
+    const wSep = 6;
+    pxLine(ctx, cx + cos * 8 + perpX * wSep, cy + sin * 8 + perpY * wSep, cx + cos * (reach - 10) + perpX * 3, cy + sin * (reach - 10) + perpY * 3, '#A5F3FC', 1, PX);
+    pxLine(ctx, cx + cos * 8 - perpX * wSep, cy + sin * 8 - perpY * wSep, cx + cos * (reach - 10) - perpX * 3, cy + sin * (reach - 10) - perpY * 3, '#A5F3FC', 1, PX);
 
-    // Razor-sharp white piercing needle spearhead
-    ctx.fillStyle = '#FFFFFF';
-    ctx.strokeStyle = '#67E8F9';
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(18, -3.4 * t - 0.8);
-    ctx.lineTo(reach, 0);
-    ctx.lineTo(18, 3.4 * t + 0.8);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Parallel high-velocity air-split whiskers
-    ctx.strokeStyle = 'rgba(165, 243, 252, 0.85)';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(8, -6);
-    ctx.lineTo(reach - 10, -3);
-    ctx.moveTo(8, 6);
-    ctx.lineTo(reach - 10, 3);
-    if (comboStep === 2) {
-      // Finisher twin phantom needle streaks
-      ctx.moveTo(12, -10);
-      ctx.lineTo(reach - 16, -6);
-      ctx.moveTo(12, 10);
-      ctx.lineTo(reach - 16, 6);
-    }
-    ctx.stroke();
-
-    // Piercing 4-point star glint at needle tip
-    const tipR = 5 + (1 - t) * 4;
-    ctx.strokeStyle = '#FFFFFF';
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.moveTo(reach - tipR, 0);
-    ctx.lineTo(reach + tipR, 0);
-    ctx.moveTo(reach, -tipR * 0.7);
-    ctx.lineTo(reach, tipR * 0.7);
-    ctx.stroke();
+    // 4-point pixel tip glint
+    const tipX = cx + cos * reach;
+    const tipY = cy + sin * reach;
+    pxRect(ctx, tipX - PX * 2, tipY, PX * 5, PX, '#FFFFFF', PX);
+    pxRect(ctx, tipX, tipY - PX * 2, PX, PX * 5, '#FFFFFF', PX);
 
     ctx.restore();
     return;
   }
 
   if (skill === Skill.Slash) {
-    ctx.scale(facing, comboStep % 2 && dir === 0 ? -1 : 1);
-    if (dir !== 0) ctx.rotate(dir === 1 ? -Math.PI / 2 : Math.PI / 2);
     const progress = windupTicks ? 0 : 1 - activeTicks / Math.max(1, maxActiveTicks);
-    const angle = -1.1 + 2.2 * progress;
-    // A broad tapered cut follows the same Needle from high guard to low.
+    const flipY = dir === 0 && comboStep % 2 === 1 ? -1 : 1;
+    const baseRot = dir === 1 ? -Math.PI / 2 : dir === 2 ? Math.PI / 2 : facing < 0 ? Math.PI : 0;
+    const dirMul = dir === 0 ? facing : 1;
+
     if (!windupTicks) {
-      ctx.beginPath();
-      ctx.moveTo(11, -31);
-      ctx.bezierCurveTo(65, -34, 65, 24, 12, 32);
-      ctx.bezierCurveTo(49, 19, 45, -22, 11, -31);
-      ctx.fillStyle = 'rgba(251,191,36,0.68)';
-      ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = '#FFF7DB';
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(9, 0, 44, -0.7, 0.55);
-      ctx.strokeStyle = '#FBBF24';
-      ctx.lineWidth = 1;
-      ctx.stroke();
+      // Sweeping golden/ivory pixel crescent
+      const steps = 18;
+      for (let s = 0; s <= steps; s++) {
+        const frac = s / steps;
+        const aLocal = -1.1 + frac * 2.2;
+        const aWorld = baseRot + aLocal * flipY * dirMul;
+        const taper = Math.sin(frac * Math.PI);
+        const outerR = 46;
+        const thick = Math.max(1, Math.round(7 * taper));
+        for (let k = 0; k < thick; k++) {
+          const r = outerR - k * PX;
+          const pxPos = cx + Math.cos(aWorld) * r;
+          const pyPos = cy + Math.sin(aWorld) * r;
+          pxRect(ctx, pxPos, pyPos, PX, PX, k === 0 ? '#FFF7DB' : k <= 2 ? '#FBBF24' : '#D97706', PX);
+        }
+      }
     }
-    ctx.rotate(angle);
-    ctx.beginPath();
-    ctx.moveTo(5, -2);
-    ctx.lineTo(52, 0);
-    ctx.lineTo(5, 2);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(5, 0, 3, 0, Math.PI * 2);
-    ctx.strokeStyle = '#FBBF24';
-    ctx.lineWidth = 2;
-    ctx.stroke();
+
+    // Active pixel needle sweeping along arc
+    const needleAng = baseRot + (-1.1 + 2.2 * progress) * flipY * dirMul;
+    pxLine(ctx, cx + Math.cos(needleAng) * 6, cy + Math.sin(needleAng) * 6, cx + Math.cos(needleAng) * 50, cy + Math.sin(needleAng) * 50, '#FFFFFF', 2, PX);
+    pxRect(ctx, cx + Math.cos(needleAng) * 5 - PX, cy + Math.sin(needleAng) * 5 - PX, PX * 2, PX * 2, '#FBBF24', PX);
   }
   ctx.restore();
 }
@@ -1512,165 +1194,65 @@ function drawPlayer(
 
   if (cp.skill === Skill.Swing) drawSilkLine(ctx, curr, cx, cy);
 
-  // Flowing crimson ribbon thread behind cloak
+  // Flowing pixel crimson scarf behind cloak
   if (fx.scarf.length >= 2) {
     ctx.save();
-    ctx.strokeStyle = cp.airDashReady ? 'rgba(217, 56, 72, 0.72)' : 'rgba(148, 163, 184, 0.5)';
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
+    const scarfCol = cp.airDashReady ? '#D93848' : '#94A3B8';
+    ctx.globalAlpha = cp.airDashReady ? 0.85 : 0.65;
     for (let i = 0; i < fx.scarf.length - 1; i++) {
-      ctx.lineWidth = Math.max(1, 3.8 - i * 0.6);
-      ctx.beginPath();
-      ctx.moveTo(fx.scarf[i].x, fx.scarf[i].y);
-      ctx.lineTo(fx.scarf[i + 1].x, fx.scarf[i + 1].y);
-      ctx.stroke();
+      pxLine(ctx, fx.scarf[i].x, fx.scarf[i].y, fx.scarf[i + 1].x, fx.scarf[i + 1].y, scarfCol, i < 2 ? 2 : 1, PX);
     }
     ctx.restore();
   }
 
-  // Ground contact shadow
+  // Pixel ground contact shadow
   if (cp.grounded) {
     ctx.save();
-    ctx.fillStyle = 'rgba(6, 16, 10, 0.35)';
-    ctx.beginPath();
-    ctx.ellipse(cx, y + h + 1, w * 0.56 * fx.squashX, 3.2, 0, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.globalAlpha = 0.36;
+    pxEllipse(ctx, cx, y + h + 1, w * 0.54 * fx.squashX, 3, '#06100A', undefined, PX);
     ctx.restore();
   }
 
-  // Regen weaves silk cocoon rings
+  // Regen weaves pixel-art silk cocoon rings
   if (binding) {
     const prog = 1 - cp.bindTicks / BIND_CHANNEL_TICKS;
-    ctx.save();
-    ctx.strokeStyle = '#FFFFFF';
-    ctx.lineWidth = 2;
-    ctx.globalAlpha = 0.85;
-    ctx.beginPath();
-    ctx.arc(cx, cy, 24 - prog * 10, prog * Math.PI * 2, prog * Math.PI * 2 + Math.PI * 1.4);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(cx, cy, 18 - prog * 6, -prog * Math.PI * 2, -prog * Math.PI * 2 + Math.PI * 1.3);
-    ctx.stroke();
-    ctx.restore();
+    drawPixelBindCocoon(ctx, cx, cy, prog);
   }
 
-  // Crimson Weaver (Hornet-inspired sprite!)
+  // Crimson Weaver (Pixel-art sprite!)
   ctx.save();
-  ctx.translate(cx, y + h);
+  const footX = snap(cx, PX);
+  const footY = snap(y + h, PX);
+  ctx.translate(footX, footY);
   const tilt = cp.silkLine
     ? Math.atan2(fromFP(cp.silkLine.x) - cx, cy - fromFP(cp.silkLine.y)) * 0.5
     : dashing
-      ? cp.facing * 0.24
-      : Math.max(-0.14, Math.min(0.14, fromFP(cp.vx) * 0.024));
-  ctx.rotate(tilt);
-  ctx.scale(fx.squashX * cp.facing, fx.squashY);
+      ? cp.facing * 0.22
+      : Math.max(-0.12, Math.min(0.12, fromFP(cp.vx) * 0.02));
+  if (Math.abs(tilt) > 0.05) ctx.rotate(tilt);
+  if (Math.abs(fx.squashX - 1) > 0.02 || Math.abs(fx.squashY - 1) > 0.02) {
+    ctx.scale(fx.squashX, fx.squashY);
+  }
   if (blink) ctx.globalAlpha = 0.48;
 
-  // Slender dark-inked legs with animated sprint cycle
-  const runAmp = cp.grounded && Math.abs(fromFP(cp.vx)) > 0.5 ? Math.sin(cp.runCycle * 0.14) * 5.2 : 0;
-  ctx.strokeStyle = '#080A09';
-  ctx.lineWidth = 2.6;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
+  // Pixel legs
+  const running = cp.grounded && Math.abs(fromFP(cp.vx)) > 0.5;
+  const runAmp = running ? Math.round(Math.sin(cp.runCycle * 0.14) * 2.5) * PX : 0;
   if (cp.silkLine) {
-    ctx.moveTo(-2, -9);
-    ctx.lineTo(-7, -5);
-    ctx.lineTo(-10, -8);
-    ctx.moveTo(2, -9);
-    ctx.lineTo(6, -3);
+    const f = cp.facing;
+    pxLine(ctx, -2 * f, -9, -8 * f, -5, '#080A09', 1, PX);
+    pxLine(ctx, 2 * f, -9, 6 * f, -3, '#080A09', 1, PX);
   } else if (!cp.grounded && cp.onWall !== 0) {
-    ctx.moveTo(-2, -9);
-    ctx.lineTo(-4, -1);
-    ctx.moveTo(2, -9);
-    ctx.lineTo(4, -2);
+    pxLine(ctx, -2, -9, -4, -1, '#080A09', 1, PX);
+    pxLine(ctx, 2, -9, 4, -2, '#080A09', 1, PX);
   } else {
-    ctx.moveTo(-2.5, -10);
-    ctx.lineTo(-3 + runAmp, -0.5);
-    ctx.moveTo(2.5, -10);
-    ctx.lineTo(3 - runAmp, -0.5);
-  }
-  ctx.stroke();
-
-  // The same threaded Needle stays in hand for all four skills.
-  if (!cp.silkLine && cp.slashWindupTicks === 0 && cp.slashTicks === 0) {
-    ctx.save();
-    if (cp.chargedTicks > 0) {
-      ctx.shadowBlur = 9;
-      ctx.shadowColor = SKILL_COLORS[Skill.Swing];
-    }
-    // Held Needle: sleek silver-cyan piercing rapier with ring pommel
-    ctx.strokeStyle = '#080A09';
-    ctx.lineWidth = 3.2;
-    ctx.beginPath();
-    ctx.moveTo(-13, -19);
-    ctx.lineTo(17, -8);
-    ctx.stroke();
-    ctx.strokeStyle = '#E0F2FE';
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.moveTo(-13, -19);
-    ctx.lineTo(17, -8);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(-14.5, -19.5, 2.5, 0, Math.PI * 2);
-    ctx.fillStyle = '#67E8F9';
-    ctx.fill();
-    ctx.strokeStyle = '#080A09';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    ctx.restore();
+    pxLine(ctx, -2, -10, -3 + runAmp, 0, '#080A09', 1, PX);
+    pxLine(ctx, 2, -10, 3 - runAmp, 0, '#080A09', 1, PX);
   }
 
-  // Flowing crimson pleated cloak skirt (matching the screenshot's silhouette & folds!)
-  const flutter = dashing ? 5 : Math.abs(fromFP(cp.vx)) * 0.65;
-  ctx.fillStyle = dashing ? '#EF4444' : '#B92339';
-  ctx.strokeStyle = '#080A09';
-  ctx.lineWidth = 1.9;
-  ctx.beginPath();
-  ctx.moveTo(-4, -19);
-  ctx.lineTo(4, -19);
-  ctx.quadraticCurveTo(10 + flutter * 0.25, -11, 10 + flutter * 0.3, -6);
-  ctx.quadraticCurveTo(2, -4.5, -10 - flutter * 0.65, -7);
-  ctx.quadraticCurveTo(-8 - flutter * 0.3, -14, -4, -19);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-
-  // Brighter rose fold highlight on front of cloak
-  ctx.fillStyle = '#DA384F';
-  ctx.beginPath();
-  ctx.moveTo(0, -18);
-  ctx.lineTo(4, -18);
-  ctx.quadraticCurveTo(8, -11, 7, -6.5);
-  ctx.lineTo(1, -6);
-  ctx.closePath();
-  ctx.fill();
-
-  // Iconic pale ivory twin-horned curved mask head!
-  ctx.fillStyle = '#F7F5EE';
-  ctx.strokeStyle = '#080A09';
-  ctx.lineWidth = 1.9;
-  ctx.beginPath();
-  // Chin / lower face curve
-  ctx.moveTo(-2, -17.5);
-  ctx.quadraticCurveTo(7.5, -18, 8, -24.5);
-  // Front horn rising up-left
-  ctx.quadraticCurveTo(7, -30, 1.5, -36.5);
-  ctx.quadraticCurveTo(1.5, -31, 0, -28.5);
-  // Back horn rising taller up-left
-  ctx.quadraticCurveTo(-4.5, -33.5, -8.5, -39.5);
-  ctx.quadraticCurveTo(-9.5, -31.5, -7.5, -24.5);
-  ctx.quadraticCurveTo(-7, -18, -2, -17.5);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-
-  // Dark expressive almond eyes
-  ctx.fillStyle = '#080A09';
-  ctx.beginPath();
-  ctx.ellipse(4.4, -22.5, 1.8, 3.1, 0.2, 0, Math.PI * 2);
-  ctx.ellipse(-0.4, -22.2, 1.5, 2.8, 0.15, 0, Math.PI * 2);
-  ctx.fill();
+  const holdingNeedle = !cp.silkLine && cp.slashWindupTicks === 0 && cp.slashTicks === 0;
+  const runFrame = Math.floor(cp.runCycle * 0.08);
+  drawPixelWeaver(ctx, 0, 0, cp.facing, dashing, running, runFrame, holdingNeedle, cp.chargedTicks > 0);
 
   ctx.restore();
 
@@ -1913,10 +1495,14 @@ export function renderPlatformer(
   ctx.roundRect(INNER_X, INNER_Y, INNER_W, INNER_H, 6);
   ctx.clip();
 
-  ctx.translate(INNER_X + fx.shakeX, INNER_Y + fx.shakeY);
+  ctx.imageSmoothingEnabled = false;
+  ctx.translate(INNER_X + Math.round(fx.shakeX), INNER_Y + Math.round(fx.shakeY));
 
-  if (curr.scenery === 'grove') drawMossParallax(ctx, fx.camX, fx.camY, curr.levelH, curr.scenario, curr.tick);
-  else drawScenery(ctx, curr, fx.camX, INNER_W, INNER_H, fx.camY);
+  const renderCamX = Math.round(fx.camX);
+  const renderCamY = Math.round(fx.camY);
+
+  if (curr.scenery === 'grove') drawMossParallax(ctx, renderCamX, renderCamY, curr.levelH, curr.scenario, curr.tick);
+  else drawScenery(ctx, curr, renderCamX, INNER_W, INNER_H, renderCamY);
 
   // Camera transform & clutch slow-mo zoom
   const zoom = fx.camZoom;
@@ -1930,7 +1516,7 @@ export function renderPlatformer(
     ctx.scale(zoom, zoom);
     ctx.translate(-zoomCenterX, -zoomCenterY);
   }
-  ctx.translate(-fx.camX, -fx.camY);
+  ctx.translate(-renderCamX, -renderCamY);
 
   const prevPlats = new Map<number, Platform>();
   for (let i = 0; i < prev.platforms.length; i++) prevPlats.set(prev.platforms[i].id, prev.platforms[i]);
@@ -1969,68 +1555,49 @@ export function renderPlatformer(
     const barrierX = fromFP(livingBoss.engageX) - 12;
     const bFloor = fromFP(livingBoss.floorY);
     ctx.save();
-    ctx.strokeStyle = 'rgba(167, 243, 208, 0.65)';
-    ctx.lineWidth = 3;
-    ctx.setLineDash([8, 6]);
-    ctx.beginPath();
-    ctx.moveTo(barrierX, bFloor - 176);
-    ctx.lineTo(barrierX, bFloor);
+    ctx.globalAlpha = 0.72;
+    pxDashedLine(ctx, barrierX, bFloor - 176, barrierX, bFloor, '#A7F3D0', 4, 3, curr.tick, PX);
     if (curr.simVersion === 6 && curr.scenario === 11 && livingBoss.warden) {
       const exit = fromFP(livingBoss.arenaMaxX) + 60;
-      ctx.moveTo(exit, 0);
-      ctx.lineTo(exit, bFloor);
+      pxDashedLine(ctx, exit, 0, exit, bFloor, '#A7F3D0', 4, 3, curr.tick, PX);
+      ctx.globalAlpha = 1;
       ctx.fillStyle = '#F0ABFC';
       ctx.font = 'bold 10px monospace';
       ctx.fillText('SEALED', exit - 44, bFloor - 190);
     }
-    ctx.stroke();
-    ctx.setLineDash([]);
     ctx.restore();
   }
 
-  // Ancient Bell Shrine Goal Gate
+  // Ancient Bell Shrine Goal Gate (pixel-art arched monolith)
   {
-    const gx = fromFP(curr.goal.x);
-    const gy = fromFP(curr.goal.y);
-    const gw = fromFP(curr.goal.w);
-    const gh = fromFP(curr.goal.h);
+    const gx = snap(fromFP(curr.goal.x), PX);
+    const gy = snap(fromFP(curr.goal.y), PX);
+    const gw = snap(fromFP(curr.goal.w), PX);
+    const gh = snap(fromFP(curr.goal.h), PX);
     const locked = !!livingBoss;
-    if (gx + gw > fx.camX - 40 && gx < fx.camX + INNER_W + 40) {
+    if (
+      gx + gw > fx.camX - 40 &&
+      gx < fx.camX + INNER_W + 40 &&
+      gy + gh > fx.camY - 40 &&
+      gy < fx.camY + INNER_H + 40
+    ) {
       ctx.save();
-      const pulse = 0.6 + Math.sin(curr.tick * 0.12) * 0.25;
-      const glow = ctx.createLinearGradient(gx, gy, gx, gy + gh);
-      if (locked) {
-        glow.addColorStop(0, 'rgba(225, 29, 72, 0.22)');
-        glow.addColorStop(1, 'rgba(225, 29, 72, 0.32)');
-      } else {
-        glow.addColorStop(0, `rgba(167, 243, 208, ${0.46 * pulse})`);
-        glow.addColorStop(1, `rgba(253, 224, 71, ${0.42 * pulse})`);
-      }
-      ctx.fillStyle = glow;
-      ctx.beginPath();
-      ctx.roundRect(gx + 4, gy + 4, gw - 8, gh - 4, [18, 18, 0, 0]);
-      ctx.fill();
+      const pulse = 0.55 + Math.sin(curr.tick * 0.12) * 0.25;
+      // Outer stone frame (stepped arch)
+      pxRect(ctx, gx + PX * 2, gy, gw - PX * 4, PX * 2, '#080B09', PX);
+      pxRect(ctx, gx, gy + PX * 2, gw, gh - PX * 2, '#080B09', PX);
+      pxRect(ctx, gx + PX, gy + PX, gw - PX * 2, gh - PX, locked ? '#FB7185' : '#A7F3D0', PX);
+      pxRect(ctx, gx + PX * 2, gy + PX * 2, gw - PX * 4, gh - PX * 2, '#0B140F', PX);
 
-      ctx.strokeStyle = '#080B09';
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.roundRect(gx, gy, gw, gh, [20, 20, 0, 0]);
-      ctx.stroke();
-
-      ctx.strokeStyle = locked ? '#FB7185' : '#A7F3D0';
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.roundRect(gx + 2, gy + 2, gw - 4, gh - 2, [18, 18, 0, 0]);
-      ctx.stroke();
+      // Cached dithered glowing portal interior
+      ctx.globalAlpha = locked ? 0.32 : pulse;
+      const portalImg = getPortalDither(locked, gw - PX * 6, gh - PX * 3);
+      ctx.drawImage(portalImg, gx + PX * 3, gy + PX * 3);
+      ctx.globalAlpha = 1;
 
       if (locked) {
-        ctx.strokeStyle = '#FB7185';
-        ctx.lineWidth = 2;
         for (let by = gy + 22; by < gy + gh - 8; by += 16) {
-          ctx.beginPath();
-          ctx.moveTo(gx + 5, by);
-          ctx.lineTo(gx + gw - 5, by);
-          ctx.stroke();
+          pxRect(ctx, gx + PX * 2, by, gw - PX * 4, PX, '#FB7185', PX);
         }
       }
       ctx.font = '700 9px "JetBrains Mono", monospace';
@@ -2041,36 +1608,25 @@ export function renderPlatformer(
     }
   }
 
-  // Waystone Checkpoints
+  // Waystone Checkpoints (pixel obelisk + glowing rune crystal)
   for (let i = 0; i < curr.checkpoints.length; i++) {
     const cp = curr.checkpoints[i];
-    const cx = fromFP(cp.x);
-    const cy = fromFP(cp.y);
-    if (cx < fx.camX - 40 || cx > fx.camX + INNER_W + 40) continue;
+    const cx = snap(fromFP(cp.x), PX);
+    const cy = snap(fromFP(cp.y), PX);
+    if (cx < fx.camX - 40 || cx > fx.camX + INNER_W + 40 || cy < fx.camY - 40 || cy - 60 > fx.camY + INNER_H + 40) continue;
     ctx.save();
-    ctx.fillStyle = '#3F4846';
-    ctx.strokeStyle = '#080B09';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(cx - 10, cy);
-    ctx.lineTo(cx - 7, cy - 42);
-    ctx.lineTo(cx, cy - 52);
-    ctx.lineTo(cx + 7, cy - 42);
-    ctx.lineTo(cx + 10, cy);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
+    pxBorderRect(ctx, cx - 8, cy - 42, 16, 42, '#3F4846', '#080B09', PX);
+    pxTri(ctx, cx - 8, cy - 42, cx, cy - 52, cx + 8, cy - 42, '#3F4846', '#080B09', PX);
+    pxRect(ctx, cx - 4, cy - 38, PX, 32, '#5F6B68', PX);
 
-    // Glowing rune lamp inside stone
-    ctx.fillStyle = cp.activated ? '#A7F3D0' : '#1E2924';
-    ctx.beginPath();
-    ctx.arc(cx, cy - 28, cp.activated ? 5.5 : 4, 0, Math.PI * 2);
-    ctx.fill();
     if (cp.activated) {
-      ctx.fillStyle = 'rgba(167, 243, 208, 0.25)';
-      ctx.beginPath();
-      ctx.arc(cx, cy - 28, 13, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.globalAlpha = 0.28;
+      pxDisc(ctx, cx, cy - 28, 12, '#A7F3D0', undefined, PX);
+      ctx.globalAlpha = 1;
+      pxRect(ctx, cx - PX * 2, cy - 32, PX * 4, PX * 4, '#A7F3D0', PX);
+      pxRect(ctx, cx - PX, cy - 30, PX * 2, PX * 2, '#FFFFFF', PX);
+    } else {
+      pxRect(ctx, cx - PX, cy - 30, PX * 3, PX * 3, '#1E2924', PX);
     }
     ctx.restore();
   }
@@ -2079,115 +1635,77 @@ export function renderPlatformer(
   for (let i = 0; i < curr.platforms.length; i++) {
     const pl = curr.platforms[i];
     const px = fromFP(pl.x);
+    const py = fromFP(pl.y);
     const pw = fromFP(pl.w);
-    if (px + pw < fx.camX - 90 || px > fx.camX + INNER_W + 90) continue;
+    const ph = fromFP(pl.h);
+    const padY = pl.kind === 'moving' ? 140 : 60;
+    if (
+      px + pw < fx.camX - 90 ||
+      px > fx.camX + INNER_W + 90 ||
+      py + ph < fx.camY - padY ||
+      py > fx.camY + INNER_H + padY
+    ) {
+      continue;
+    }
     drawPlatform(ctx, pl, prevPlats.get(pl.id), alpha, curr.tick, opts.showVectors, curr.scenery, curr.levelH);
   }
 
   // Mossy Spring-Bell Pads
   for (let i = 0; i < curr.springs.length; i++) {
     const sp = curr.springs[i];
-    const sx = fromFP(sp.x);
-    const sy = fromFP(sp.y);
-    const sw = fromFP(sp.w);
-    const sh = fromFP(sp.h);
-    if (sx + sw < fx.camX - 30 || sx > fx.camX + INNER_W + 30) continue;
-    const bounce = sp.compressTicks > 0 ? Math.sin((sp.compressTicks / 14) * Math.PI) * 9 : 0;
+    const sx = snap(fromFP(sp.x), PX);
+    const sy = snap(fromFP(sp.y), PX);
+    const sw = snap(fromFP(sp.w), PX);
+    const sh = snap(fromFP(sp.h), PX);
+    if (sx + sw < fx.camX - 30 || sx > fx.camX + INNER_W + 30 || sy + sh < fx.camY - 30 || sy > fx.camY + INNER_H + 30) continue;
+    const bounce = Math.round(sp.compressTicks > 0 ? Math.sin((sp.compressTicks / 14) * Math.PI) * 9 : 0);
     const topY = sy - bounce;
     ctx.save();
-    ctx.strokeStyle = '#080B09';
-    ctx.lineWidth = 2.4;
-    ctx.beginPath();
-    ctx.moveTo(sx + 8, sy + sh);
-    ctx.lineTo(sx + sw - 8, (sy + sh + topY + 5) * 0.5);
-    ctx.lineTo(sx + 8, topY + 5);
-    ctx.stroke();
-
-    ctx.fillStyle = sp.compressTicks > 0 ? '#F4F2EA' : '#5EEAD4';
-    ctx.strokeStyle = '#080B09';
-    ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    ctx.roundRect(sx, topY, sw, 7, 3);
-    ctx.fill();
-    ctx.stroke();
+    pxLine(ctx, sx + 8, sy + sh, sx + sw - 8, (sy + sh + topY + 5) * 0.5, '#080B09', 1, PX);
+    pxLine(ctx, sx + sw - 8, (sy + sh + topY + 5) * 0.5, sx + 8, topY + 5, '#080B09', 1, PX);
+    pxChamferBox(ctx, sx, topY, sw, 8, sp.compressTicks > 0 ? '#F4F2EA' : '#5EEAD4', '#080B09', PX);
     ctx.restore();
   }
 
-  // Rosary Pearls & Fluttering White Silk Motes (just like bottom-right of screenshot!)
+  // Rosary Pearls, Winged Silk Fireflies & Gold Blooms (pixel sprites!)
   for (let i = 0; i < curr.shards.length; i++) {
     const sh = curr.shards[i];
     if (sh.taken) continue;
-    const sx = fromFP(sh.x);
-    const sy = fromFP(sh.y) + Math.sin((sh.spin / 1024) * Math.PI * 2) * 3.8;
-    if (sx < fx.camX - 30 || sx > fx.camX + INNER_W + 30) continue;
-    ctx.save();
-    ctx.translate(sx, sy);
+    const sx = snap(fromFP(sh.x), PX);
+    const sy = snap(fromFP(sh.y) + Math.sin((sh.spin / 1024) * Math.PI * 2) * 3.8, PX);
+    if (sx < fx.camX - 30 || sx > fx.camX + INNER_W + 30 || sy < fx.camY - 30 || sy > fx.camY + INNER_H + 30) continue;
     if (sh.bloom) {
-      // Gold blooms sit on optional upper paths and refill one missing Mask as a set.
-      ctx.fillStyle = '#FFE2873D';
-      ctx.beginPath();
-      ctx.arc(0, 0, 18, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.rotate(0.2 * Math.sin(curr.tick / 20));
-      ctx.strokeStyle = '#482011';
-      ctx.lineWidth = 1.6;
-      for (let k = 0; k < 6; k++) {
-        ctx.rotate(Math.PI / 3);
-        ctx.fillStyle = '#FFD35F';
-        ctx.beginPath();
-        ctx.ellipse(0, -7, 3.7, 6, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      }
-      ctx.fillStyle = '#FFFCE7';
-      ctx.beginPath();
-      ctx.arc(0, 0, 4.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+      ctx.globalAlpha = 0.24;
+      ctx.fillStyle = '#FFE287';
+      ctx.fillRect(sx - 12, sy - 8, 24, 16);
+      ctx.fillRect(sx - 8, sy - 12, 16, 24);
+      ctx.globalAlpha = 1;
+      drawPixelBloom(ctx, sx, sy);
     } else if (sh.isDashCrystal) {
-      // Luminous fluttering white winged Silk Firefly Mote!
-      const flap = Math.sin(curr.tick * 0.45 + sh.id) * 0.5;
-      ctx.fillStyle = 'rgba(220, 252, 231, 0.25)';
-      ctx.beginPath();
-      ctx.arc(0, 0, 14, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.fillStyle = '#FFFFFF';
-      ctx.beginPath();
-      ctx.ellipse(-4, -3 + flap * 3, 5.5, 2.8, -0.45 + flap * 0.3, 0, Math.PI * 2);
-      ctx.ellipse(4, -3 + flap * 3, 5.5, 2.8, 0.45 - flap * 0.3, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.arc(0, 1, 3, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.globalAlpha = 0.24;
+      ctx.fillStyle = '#DCFCE7';
+      ctx.fillRect(sx - 10, sy - 6, 20, 12);
+      ctx.fillRect(sx - 6, sy - 10, 12, 20);
+      ctx.globalAlpha = 1;
+      const flapUp = ((curr.tick + sh.id * 3) >> 2) % 2 === 0;
+      drawPixelFirefly(ctx, sx, sy, flapUp);
     } else {
-      // Glowing warm Rosary Bead
-      ctx.fillStyle = 'rgba(251, 191, 36, 0.22)';
-      ctx.beginPath();
-      ctx.arc(0, 0, 11, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.fillStyle = '#D93848';
-      ctx.strokeStyle = '#080B09';
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.arc(0, 0, 6.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = '#FFFBEB';
-      ctx.beginPath();
-      ctx.arc(-2, -2, 2, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.globalAlpha = 0.22;
+      ctx.fillStyle = '#FBBF24';
+      ctx.fillRect(sx - 8, sy - 4, 16, 8);
+      ctx.fillRect(sx - 4, sy - 8, 8, 16);
+      ctx.globalAlpha = 1;
+      drawPixelRosary(ctx, sx, sy);
     }
-    ctx.restore();
   }
 
   // Thorny Brambles, Bone Saws & Spore Beams
   for (let i = 0; i < curr.hazards.length; i++) {
     const hz = curr.hazards[i];
     const hx = fromFP(hz.x);
-    if (hx < fx.camX - 110 || hx > fx.camX + INNER_W + 110) continue;
+    const hy = fromFP(hz.y);
+    const hh = fromFP(hz.h);
+    if (hx < fx.camX - 110 || hx > fx.camX + INNER_W + 110 || hy + hh < fx.camY - 120 || hy > fx.camY + INNER_H + 120) continue;
     drawHazard(ctx, hz, prevHaz.get(hz.id), alpha, curr.tick, opts.showVectors);
   }
 
@@ -2195,7 +1713,8 @@ export function renderPlatformer(
   for (let i = 0; i < curr.crates.length; i++) {
     const c = curr.crates[i];
     const cx = fromFP(c.x);
-    if (cx < fx.camX - 50 || cx > fx.camX + INNER_W + 50) continue;
+    const cy = fromFP(c.y);
+    if (cx < fx.camX - 50 || cx > fx.camX + INNER_W + 50 || cy < fx.camY - 60 || cy > fx.camY + INNER_H + 60) continue;
     drawCrate(ctx, c, prevCrates.get(c.id), alpha, opts.showVectors);
   }
 
@@ -2203,7 +1722,8 @@ export function renderPlatformer(
   for (let i = 0; i < curr.drones.length; i++) {
     const d = curr.drones[i];
     const dx = fromFP(d.x);
-    if (dx < fx.camX - 50 || dx > fx.camX + INNER_W + 50) continue;
+    const dy = fromFP(d.y);
+    if (dx < fx.camX - 50 || dx > fx.camX + INNER_W + 50 || dy < fx.camY - 60 || dy > fx.camY + INNER_H + 60) continue;
     drawDrone(ctx, d, prevDrones.get(d.id), alpha, curr.tick, opts.showVectors);
   }
 
@@ -2222,7 +1742,10 @@ export function renderPlatformer(
     }
   }
 
-  // Shockwave rings
+  // Background Sprite Fusion Pixel VFX (ground dust puffs, shock rings, jump bursts)
+  renderSpriteFusionVfx(ctx, fx.pixelVfx, fx.camX, fx.camY, INNER_W, INNER_H, 'back');
+
+  // Legacy shockwave rings (if any)
   for (let i = 0; i < fx.rings.length; i++) {
     const r = fx.rings[i];
     const t = r.life / r.maxLife;
@@ -2236,23 +1759,19 @@ export function renderPlatformer(
     ctx.restore();
   }
 
-  // Crimson dash silhouette afterimages
+  // Pixel-dithered crimson dash silhouette afterimages
   for (let i = 0; i < fx.afterimages.length; i++) {
     const a = fx.afterimages[i];
-    const t = a.life / a.maxLife;
-    ctx.save();
-    ctx.globalAlpha = t * 0.38;
-    ctx.fillStyle = '#D93848';
-    ctx.beginPath();
-    ctx.roundRect(a.x, a.y + 4, a.w, a.h - 6, 5);
-    ctx.fill();
-    ctx.restore();
+    drawPixelAfterimage(ctx, a.x, a.y, a.w, a.h, a.facing, a.life / a.maxLife, a.color);
   }
 
   // The Crimson Weaver
   drawPlayer(ctx, prev, curr, fx, alpha, opts.showVectors);
 
-  // Particles
+  // Foreground Sprite Fusion Pixel VFX (slashes, hit sparks, explosions, sparkles, debris)
+  renderSpriteFusionVfx(ctx, fx.pixelVfx, fx.camX, fx.camY, INNER_W, INNER_H, 'front');
+
+  // Legacy particles (if any)
   for (let i = 0; i < fx.particles.length; i++) {
     const pt = fx.particles[i];
     const t = pt.life / pt.maxLife;
@@ -2311,6 +1830,7 @@ export function renderPlatformer(
   ctx.restore();
 
   ctx.restore(); // end camera transform
+  ctx.imageSmoothingEnabled = true;
 
   // Diegetic Silksong top-left Silk Spool + Mask Shards HUD!
   if (opts.mode !== 'start') {

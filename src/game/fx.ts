@@ -1,4 +1,9 @@
 import { fromFP } from './fixed';
+import {
+  PixelVfx,
+  spawnPixelVfx,
+  stepPixelVfx,
+} from './spritefusionVfx';
 import { BEZEL_BOTTOM, BEZEL_LEFT, BEZEL_RIGHT, BEZEL_TOP, SimEvent, SimState, Skill, SKILL_COLORS, VIEW_H, VIEW_W } from './types';
 
 export interface Particle {
@@ -77,11 +82,11 @@ export interface FxState {
   rings: ShockRing[];
   afterimages: Afterimage[];
   texts: FloatText[];
+  pixelVfx: PixelVfx[];
   scarf: ScarfNode[];
   rng: number;
 }
 
-const MAX_PARTICLES = 220;
 const INNER_W = VIEW_W - BEZEL_LEFT - BEZEL_RIGHT;
 const INNER_H = VIEW_H - BEZEL_TOP - BEZEL_BOTTOM;
 
@@ -110,6 +115,7 @@ export function createFxState(seed = 4821, initialPlayerX = 84, initialPlayerY =
     rings: [],
     afterimages: [],
     texts: [],
+    pixelVfx: [],
     scarf,
     rng: seed >>> 0 || 4821,
   };
@@ -153,6 +159,7 @@ export function clearFx(fx: FxState, snapState?: SimState): void {
   fx.rings.length = 0;
   fx.afterimages.length = 0;
   fx.texts.length = 0;
+  fx.pixelVfx.length = 0;
   if (snapState) snapCameraToState(fx, snapState);
 }
 
@@ -165,41 +172,9 @@ function fxRand(fx: FxState): number {
   return (fx.rng & 0xffff) / 0xffff;
 }
 
-function burst(
-  fx: FxState,
-  x: number,
-  y: number,
-  count: number,
-  colors: string[],
-  sMin: number,
-  sMax: number,
-  sizeMin: number,
-  sizeMax: number,
-  gravity = 360,
-  biasVx = 0,
-  biasVy = 0,
-  shape: 'tri' | 'rect' | 'dot' = 'tri'
-): void {
-  for (let i = 0; i < count; i++) {
-    if (fx.particles.length >= MAX_PARTICLES) fx.particles.shift();
-    const a = fxRand(fx) * Math.PI * 2;
-    const spd = sMin + fxRand(fx) * (sMax - sMin);
-    const maxLife = 0.22 + fxRand(fx) * 0.32;
-    fx.particles.push({
-      x,
-      y,
-      vx: Math.cos(a) * spd + biasVx,
-      vy: Math.sin(a) * spd + biasVy,
-      size: sizeMin + fxRand(fx) * (sizeMax - sizeMin),
-      angle: fxRand(fx) * Math.PI * 2,
-      spin: (fxRand(fx) - 0.5) * 16,
-      life: maxLife,
-      maxLife,
-      color: colors[i % colors.length],
-      gravity,
-      shape,
-    });
-  }
+function fxSeed(fx: FxState): number {
+  fxRand(fx);
+  return fx.rng;
 }
 
 export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[]): void {
@@ -220,46 +195,50 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
       facing: p.facing,
       life: 0.2,
       maxLife: 0.2,
-      color: '#FF4D1A',
+      color: '#E11D48',
     });
   }
 
-  // Wall slide friction dust ticks
-  if (curr.hitstopTicks === 0 && !p.grounded && p.onWall !== 0 && p.vy > 280 && curr.tick % 3 === 0) {
-    burst(
-      fx,
-      p.onWall > 0 ? px + pw : px,
-      py + ph * 0.6,
-      1,
-      ['#6B7280', '#D1C7B2'],
-      18,
-      52,
-      2.2,
-      3.8,
-      -40,
-      -p.onWall * 30,
-      -45,
-      'dot'
-    );
+  // Wall slide friction Sprite Fusion poof puffs
+  if (curr.hitstopTicks === 0 && !p.grounded && p.onWall !== 0 && p.vy > 280 && curr.tick % 4 === 0) {
+    spawnPixelVfx(fx.pixelVfx, {
+      kind: 'poof',
+      x: p.onWall > 0 ? px + pw : px,
+      y: py + ph * 0.6,
+      vx: -p.onWall * 18,
+      vy: -24,
+      duration: 0.24,
+      frames: 11,
+      pixelSize: 2,
+      scale: 0.45,
+      facing: -p.onWall,
+      dir: -p.onWall,
+      variant: 0,
+      palette: 'dust',
+      seed: fxSeed(fx),
+      layer: 'both',
+    });
   }
 
-  // Running footstep puff
-  if (curr.hitstopTicks === 0 && p.grounded && Math.abs(fromFP(p.vx)) > 3.2 && curr.tick % 8 === 0) {
-    burst(
-      fx,
-      px + pw * 0.5,
-      py + ph,
-      1,
-      ['#C8BEAA', '#9B9281'],
-      15,
-      48,
-      2.2,
-      3.8,
-      -30,
-      -fromFP(p.vx) * 8,
-      -28,
-      'dot'
-    );
+  // Running footstep Sprite Fusion poof puff
+  if (curr.hitstopTicks === 0 && p.grounded && Math.abs(fromFP(p.vx)) > 3.2 && curr.tick % 9 === 0) {
+    spawnPixelVfx(fx.pixelVfx, {
+      kind: 'poof',
+      x: px + pw * 0.5,
+      y: py + ph - 2,
+      vx: -fromFP(p.vx) * 6,
+      vy: -14,
+      duration: 0.22,
+      frames: 11,
+      pixelSize: 2,
+      scale: 0.42,
+      facing: p.facing,
+      dir: -p.facing,
+      variant: 0,
+      palette: 'dust',
+      seed: fxSeed(fx),
+      layer: 'both',
+    });
   }
 
   // Update flowing scarf trail
@@ -295,31 +274,40 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
       case 'jump':
         fx.squashX = 0.78;
         fx.squashY = 1.28;
-        burst(
-          fx,
-          ev.x,
-          ev.y,
-          ev.kind === 'coyote' ? 9 : 6,
-          ev.kind === 'coyote' ? ['#FFD166', '#E59500', '#FFFFFF'] : ['#C4B9A3', '#1C2026'],
-          35,
-          120,
-          2.4,
-          4.8,
-          60,
-          ev.kind === 'wall' ? ev.dir * 60 : 0,
-          ev.kind === 'wall' ? -20 : -35,
-          'dot'
-        );
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'poof',
+          x: ev.x,
+          y: ev.y,
+          vx: ev.kind === 'wall' ? ev.dir * 28 : 0,
+          vy: -14,
+          duration: 0.32,
+          frames: 11,
+          pixelSize: 2,
+          scale: ev.kind === 'coyote' ? 0.78 : 0.6,
+          facing: p.facing,
+          dir: ev.kind === 'wall' ? ev.dir : 0,
+          variant: 0,
+          palette: ev.kind === 'coyote' ? 'gold' : 'dust',
+          seed: fxSeed(fx),
+          layer: 'both',
+        });
         if (ev.kind === 'coyote') {
-          fx.rings.push({
+          spawnPixelVfx(fx.pixelVfx, {
+            kind: 'shock_ring',
             x: ev.x,
             y: ev.y,
-            radius: 5,
-            maxRadius: 34,
-            life: 0.25,
-            maxLife: 0.25,
-            color: '#E59500',
-            width: 2,
+            vx: 0,
+            vy: 0,
+            duration: 0.24,
+            frames: 7,
+            pixelSize: 2,
+            scale: 0.75,
+            facing: 1,
+            dir: 0,
+            variant: 0,
+            palette: 'gold',
+            seed: fxSeed(fx),
+            layer: 'back',
           });
         }
         break;
@@ -328,107 +316,162 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
         fx.squashX = 1 + ev.impact * 0.32;
         fx.squashY = 1 - ev.impact * 0.26;
         if (ev.impact > 0.65) fx.shakeMag = Math.max(fx.shakeMag, ev.impact * 3.8);
-        burst(
-          fx,
-          ev.x,
-          ev.y,
-          Math.round(4 + ev.impact * 6),
-          ['#B8AE98', '#78716C'],
-          30,
-          115,
-          2.2,
-          4.5,
-          40,
-          0,
-          -32,
-          'dot'
-        );
+        if (ev.impact > 0.78) {
+          spawnPixelVfx(fx.pixelVfx, {
+            kind: 'heavy_landing',
+            x: ev.x,
+            y: ev.y,
+            vx: 0,
+            vy: 0,
+            duration: 0.44,
+            frames: 13,
+            pixelSize: 2,
+            scale: 0.45 + ev.impact * 0.22,
+            facing: p.facing,
+            dir: 0,
+            variant: 0,
+            palette: 'dust',
+            seed: fxSeed(fx),
+            layer: 'both',
+          });
+        } else {
+          spawnPixelVfx(fx.pixelVfx, {
+            kind: 'poof',
+            x: ev.x,
+            y: ev.y,
+            vx: 0,
+            vy: -8,
+            duration: 0.3,
+            frames: 11,
+            pixelSize: 2,
+            scale: 0.52 + ev.impact * 0.35,
+            facing: p.facing,
+            dir: 0,
+            variant: 0,
+            palette: 'dust',
+            seed: fxSeed(fx),
+            layer: 'both',
+          });
+        }
         break;
 
       case 'dash':
         fx.squashX = Math.abs(ev.dx) > Math.abs(ev.dy) ? 1.38 : 0.76;
         fx.squashY = Math.abs(ev.dx) > Math.abs(ev.dy) ? 0.72 : 1.35;
         fx.shakeMag = Math.max(fx.shakeMag, 4.2);
-        fx.rings.push({
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'shock_ring',
           x: ev.x,
           y: ev.y,
-          radius: 8,
-          maxRadius: 38,
-          life: 0.2,
-          maxLife: 0.2,
-          color: '#F4F2EA',
-          width: 2.2,
+          vx: 0,
+          vy: 0,
+          duration: 0.22,
+          frames: 7,
+          pixelSize: 2,
+          scale: 0.8,
+          facing: p.facing,
+          dir: 0,
+          variant: 0,
+          palette: 'crimson',
+          seed: fxSeed(fx),
+          layer: 'back',
         });
-        burst(
-          fx,
-          ev.x,
-          ev.y,
-          10,
-          ['#D93848', '#F4F2EA', '#94F2B5'],
-          70,
-          220,
-          2.8,
-          5.5,
-          120,
-          -ev.dx * 160,
-          -ev.dy * 160,
-          'rect'
-        );
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'dash_gust',
+          x: ev.x,
+          y: ev.y,
+          vx: ev.dx * 40,
+          vy: ev.dy * 40,
+          duration: 0.25,
+          frames: 7,
+          pixelSize: 2,
+          scale: 1.0,
+          facing: ev.dx >= 0 ? 1 : -1,
+          dir: ev.dy < -0.35 ? 1 : ev.dy > 0.35 ? 2 : 0,
+          angle: Math.atan2(ev.dy, ev.dx),
+          variant: 0,
+          palette: 'crimson',
+          seed: fxSeed(fx),
+          layer: 'front',
+        });
         break;
 
       case 'silk_release':
-        burst(fx, ev.x, ev.y, 9, ['#EDE9FE', '#C4B5FD'], 75, 180, 1.4, 3.2, 50, 0, 20, 'tri');
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'collect_burst',
+          x: ev.x,
+          y: ev.y,
+          vx: 0,
+          vy: -12,
+          duration: 0.32,
+          frames: 12,
+          pixelSize: 2,
+          scale: 0.72,
+          facing: p.facing,
+          dir: 0,
+          variant: 0,
+          palette: 'silk',
+          seed: fxSeed(fx),
+          layer: 'front',
+        });
         break;
 
       case 'slash': {
         if (ev.skill === Skill.Stab) {
-          // Needle: tight high-speed cyan/white piercing thrust sparks
-          const tipX = ev.x + (ev.dir === 0 ? ev.facing * 34 : 0);
-          const tipY = ev.y + (ev.dir === 1 ? -28 : ev.dir === 2 ? 22 : -2);
-          burst(
-            fx,
-            tipX,
-            tipY,
-            6 + ev.comboStep,
-            ['#FFFFFF', '#67E8F9', '#38BDF8', '#E0F2FE'],
-            95,
-            240,
-            1.8,
-            3.6,
-            0,
-            ev.dir === 0 ? ev.facing * 170 : 0,
-            ev.dir === 1 ? -160 : ev.dir === 2 ? 150 : 0,
-            'rect'
-          );
-        } else if (ev.skill === Skill.Slash) {
-          // Needle Slash leaves gold flecks along its arc
-          fx.rings.push({
-            x: ev.x + (ev.dir === 0 ? ev.facing * 14 : 0),
-            y: ev.y + (ev.dir === 1 ? -14 : ev.dir === 2 ? 14 : 0),
-            radius: 14,
-            maxRadius: 56,
-            life: 0.24,
-            maxLife: 0.24,
-            color: ev.comboStep % 2 === 0 ? '#E11D48' : '#FBBF24',
-            width: 2.2,
+          spawnPixelVfx(fx.pixelVfx, {
+            kind: 'thrust',
+            x: ev.x,
+            y: ev.y,
+            vx: ev.dir === 0 ? ev.facing * 48 : ev.dir === 2 ? ev.facing * 24 : 0,
+            vy: ev.dir === 1 ? -45 : ev.dir === 2 ? 42 : 0,
+            duration: 0.24,
+            frames: 9,
+            pixelSize: 2,
+            scale: ev.comboStep === 2 ? 0.98 : 0.85,
+            facing: ev.facing,
+            dir: ev.dir === 2 ? 3 : ev.dir,
+            variant: ev.comboStep,
+            palette: 'cyan',
+            seed: fxSeed(fx),
+            layer: 'front',
           });
-          burst(
-            fx,
-            ev.x + (ev.dir === 0 ? ev.facing * 26 : 0),
-            ev.y + (ev.dir === 1 ? -22 : ev.dir === 2 ? 20 : 0),
-            10,
-            ['#E11D48', '#FBBF24', '#FDE68A', '#FFFBEB'],
-            55,
-            175,
-            2.2,
-            4.5,
-            25,
-            -ev.facing * 45,
-            -20,
-            'tri'
-          );
+        } else if (ev.skill === Skill.Slash) {
+          spawnPixelVfx(fx.pixelVfx, {
+            kind: 'sword_slash',
+            x: ev.x + (ev.dir === 0 ? ev.facing * 8 : 0),
+            y: ev.y + (ev.dir === 1 ? -8 : ev.dir === 2 ? 8 : 0),
+            vx: ev.dir === 0 ? ev.facing * 24 : 0,
+            vy: ev.dir === 1 ? -22 : ev.dir === 2 ? 22 : 0,
+            duration: 0.26,
+            frames: 10,
+            pixelSize: 2,
+            scale: ev.comboStep === 2 ? 1.05 : 0.92,
+            facing: ev.facing,
+            dir: ev.dir,
+            inverted: ev.comboStep % 2 === 1,
+            variant: ev.comboStep,
+            palette: ev.comboStep % 2 === 0 ? 'crimson' : 'gold',
+            seed: fxSeed(fx),
+            layer: 'front',
+          });
         } else if (ev.skill === Skill.Swing) {
-          burst(fx, ev.x, ev.y, 10, ['#FAF5FF', '#C4B5FD', '#A78BFA'], 60, 185, 1.5, 3, 30, 0, -60, 'tri');
+          spawnPixelVfx(fx.pixelVfx, {
+            kind: 'spin_slash',
+            x: ev.x,
+            y: ev.y,
+            vx: 0,
+            vy: 0,
+            duration: 0.34,
+            frames: 11,
+            pixelSize: 2,
+            scale: 1.0,
+            facing: ev.facing,
+            dir: ev.dir,
+            variant: ev.comboStep,
+            palette: 'silk',
+            seed: fxSeed(fx),
+            layer: 'both',
+          });
         }
         break;
       }
@@ -451,22 +494,41 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
       }
 
       case 'enemy_hit':
-        if (ev.skill === Skill.Stab) {
-          burst(fx, ev.x, ev.y, 7, ['#FFFFFF', '#67E8F9', '#38BDF8'], 80, 220, 2, 4.2, 60, 0, -30, 'tri');
-        } else if (ev.skill === Skill.Slash) {
-          fx.rings.push({
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: ev.skill === Skill.Swing ? 'crit_hit' : 'hit_spark',
+          x: ev.x,
+          y: ev.y,
+          vx: 0,
+          vy: -10,
+          duration: ev.skill === Skill.Swing ? 0.34 : 0.24,
+          frames: ev.skill === Skill.Swing ? 12 : 8,
+          pixelSize: 2,
+          scale: ev.skill === Skill.Swing ? 0.92 : 0.95,
+          facing: p.facing,
+          dir: 0,
+          variant: ev.skill,
+          palette: ev.skill === Skill.Stab ? 'cyan' : ev.skill === Skill.Slash ? 'gold' : 'silk',
+          seed: fxSeed(fx),
+          layer: 'front',
+        });
+        if (ev.skill === Skill.Slash) {
+          spawnPixelVfx(fx.pixelVfx, {
+            kind: 'shock_ring',
             x: ev.x,
             y: ev.y,
-            radius: 26,
-            maxRadius: 8,
-            life: 0.18,
-            maxLife: 0.18,
-            color: '#FBBF24',
-            width: 2,
+            vx: 0,
+            vy: 0,
+            duration: 0.2,
+            frames: 7,
+            pixelSize: 2,
+            scale: 0.65,
+            facing: 1,
+            dir: 0,
+            variant: 0,
+            palette: 'gold',
+            seed: fxSeed(fx),
+            layer: 'front',
           });
-          burst(fx, ev.x, ev.y, 9, ['#E11D48', '#FBBF24', '#FFFBEB'], 65, 190, 2.4, 4.8, 90, 0, -40, 'tri');
-        } else if (ev.skill === Skill.Swing) {
-          burst(fx, ev.x, ev.y, 12, ['#C4B5FD', '#FFFFFF'], 110, 260, 2, 4, 100, 0, -20, 'tri');
         }
         break;
 
@@ -474,61 +536,120 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
         fx.squashX = 0.76;
         fx.squashY = 1.32;
         fx.shakeMag = Math.max(fx.shakeMag, 4.8);
-        fx.rings.push({
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'hit_spark',
           x: ev.x,
           y: ev.y,
-          radius: 6,
-          maxRadius: 42,
-          life: 0.22,
-          maxLife: 0.22,
-          color: '#FFFFFF',
-          width: 2.4,
+          vx: 0,
+          vy: 18,
+          duration: 0.25,
+          frames: 8,
+          pixelSize: 2,
+          scale: 1.0,
+          facing: p.facing,
+          dir: 2,
+          variant: 0,
+          palette: 'emerald',
+          seed: fxSeed(fx),
+          layer: 'front',
         });
-        burst(fx, ev.x, ev.y, 9, ['#FFFFFF', '#86EFAC', '#D93848'], 65, 195, 2.5, 5, 180, 0, 50, 'tri');
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'shock_ring',
+          x: ev.x,
+          y: ev.y,
+          vx: 0,
+          vy: 0,
+          duration: 0.22,
+          frames: 7,
+          pixelSize: 2,
+          scale: 0.85,
+          facing: 1,
+          dir: 0,
+          variant: 0,
+          palette: 'emerald',
+          seed: fxSeed(fx),
+          layer: 'back',
+        });
         break;
 
       case 'parry':
         fx.shakeMag = Math.max(fx.shakeMag, 7.5);
         fx.goldFlash = Math.max(fx.goldFlash, 0.25);
-        fx.rings.push({
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'parry',
           x: ev.x,
           y: ev.y,
-          radius: 6,
-          maxRadius: 56,
-          life: 0.26,
-          maxLife: 0.26,
-          color: '#FFFFFF',
-          width: 3,
+          vx: 0,
+          vy: 0,
+          duration: 0.36,
+          frames: 11,
+          pixelSize: 2,
+          scale: 1.1,
+          facing: p.facing,
+          dir: 0,
+          variant: 0,
+          palette: 'gold',
+          seed: fxSeed(fx),
+          layer: 'front',
         });
-        burst(fx, ev.x, ev.y, 12, ['#FFFFFF', '#FFD166', '#D93848'], 90, 260, 3, 6, 120, 0, -40, 'tri');
         break;
 
       case 'bind_start':
-        fx.rings.push({
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'mana_burst',
           x: ev.x,
           y: ev.y,
-          radius: 42,
-          maxRadius: 10,
-          life: 0.26,
-          maxLife: 0.26,
-          color: '#F4F2EA',
-          width: 2.2,
+          vx: 0,
+          vy: 0,
+          duration: 0.34,
+          frames: 13,
+          pixelSize: 2,
+          scale: 0.65,
+          facing: 1,
+          dir: 0,
+          variant: 0,
+          palette: 'emerald',
+          seed: fxSeed(fx),
+          layer: 'both',
         });
         break;
 
       case 'bind_heal':
         fx.tealFlash = Math.max(fx.tealFlash, 0.3);
-        fx.rings.push({
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'heal',
           x: ev.x,
           y: ev.y,
-          radius: 10,
-          maxRadius: 68,
-          life: 0.38,
-          maxLife: 0.38,
-          color: '#F4F2EA',
-          width: 3.2,
+          vx: 0,
+          vy: 0,
+          duration: 0.56,
+          frames: 13,
+          pixelSize: 2,
+          scale: 1.15,
+          facing: 1,
+          dir: 0,
+          variant: 0,
+          palette: 'emerald',
+          seed: fxSeed(fx),
+          layer: 'both',
         });
-        burst(fx, ev.x, ev.y, 16, ['#FFFFFF', '#A7F3D0', '#FDE68A'], 65, 210, 2.8, 5.5, -40, 0, -60, 'tri');
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'collect_burst',
+          x: ev.x,
+          y: ev.y - 6,
+          vx: 0,
+          vy: -14,
+          duration: 0.42,
+          frames: 12,
+          pixelSize: 2,
+          scale: 0.95,
+          facing: 1,
+          dir: 0,
+          variant: 0,
+          palette: 'emerald',
+          seed: fxSeed(fx),
+          layer: 'front',
+        });
         fx.texts.push({
           x: ev.x,
           y: ev.y - 22,
@@ -545,60 +666,103 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
         fx.squashX = 0.68;
         fx.squashY = 1.42;
         fx.shakeMag = Math.max(fx.shakeMag, 4.5);
-        fx.rings.push({
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'mana_burst',
           x: ev.x,
           y: ev.y,
-          radius: 10,
-          maxRadius: 50,
-          life: 0.28,
-          maxLife: 0.28,
-          color: '#0D9488',
-          width: 2.5,
+          vx: 0,
+          vy: -32,
+          duration: 0.35,
+          frames: 13,
+          pixelSize: 2,
+          scale: 0.85,
+          facing: 1,
+          dir: 0,
+          variant: 0,
+          palette: 'cyan',
+          seed: fxSeed(fx),
+          layer: 'both',
         });
-        burst(fx, ev.x, ev.y, 10, ['#0D9488', '#5EEAD4', '#E59500'], 60, 190, 3, 6, 180, 0, -140, 'rect');
         break;
 
       case 'crate_hit':
         fx.shakeMag = Math.max(fx.shakeMag, Math.min(8, 2 + ev.speed * 0.55));
-        burst(
-          fx,
-          ev.x,
-          ev.y,
-          Math.min(12, Math.round(4 + ev.speed * 0.7)),
-          ['#D97706', '#FDE68A', '#1C2026'],
-          60,
-          210,
-          2.5,
-          5.5,
-          420,
-          0,
-          -60,
-          'rect'
-        );
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'debris',
+          x: ev.x,
+          y: ev.y,
+          vx: 0,
+          vy: 0,
+          duration: 0.36,
+          frames: 9,
+          pixelSize: 2,
+          scale: Math.min(1.25, 0.78 + ev.speed * 0.05),
+          facing: p.facing,
+          dir: 0,
+          variant: 0,
+          palette: 'gold',
+          seed: fxSeed(fx),
+          layer: 'both',
+        });
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'hit_spark',
+          x: ev.x,
+          y: ev.y,
+          vx: 0,
+          vy: 0,
+          duration: 0.22,
+          frames: 8,
+          pixelSize: 2,
+          scale: 0.85,
+          facing: p.facing,
+          dir: 0,
+          variant: 0,
+          palette: 'gold',
+          seed: fxSeed(fx),
+          layer: 'front',
+        });
         break;
 
       case 'crumble_start':
-        burst(fx, ev.x + ev.w * 0.5, ev.y + 8, 5, ['#D97706', '#78716C'], 20, 80, 2, 4, 320, 0, 20, 'rect');
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'debris',
+          x: ev.x + ev.w * 0.5,
+          y: ev.y + 8,
+          vx: 0,
+          vy: 14,
+          duration: 0.32,
+          frames: 9,
+          pixelSize: 2,
+          scale: 0.75,
+          facing: 1,
+          dir: 0,
+          variant: 0,
+          palette: 'dust',
+          seed: fxSeed(fx),
+          layer: 'both',
+        });
         break;
 
       case 'crumble_break':
         fx.shakeMag = Math.max(fx.shakeMag, 3.5);
-        for (let k = 0; k < 4; k++) {
-          burst(
-            fx,
-            ev.x + (ev.w * (k + 0.5)) / 4,
-            ev.y + ev.h * 0.5,
-            3,
-            ['#1C2026', '#E59500', '#78716C'],
-            30,
-            110,
-            4,
-            7.5,
-            540,
-            0,
-            30,
-            'rect'
-          );
+        for (let k = 0; k < 3; k++) {
+          spawnPixelVfx(fx.pixelVfx, {
+            kind: 'debris',
+            x: ev.x + (ev.w * (k + 0.5)) / 3,
+            y: ev.y + ev.h * 0.5,
+            vx: 0,
+            vy: 18,
+            duration: 0.38,
+            frames: 9,
+            pixelSize: 2,
+            scale: 0.95,
+            facing: 1,
+            dir: 0,
+            variant: k,
+            palette: 'dust',
+            seed: fxSeed(fx),
+            layer: 'both',
+          });
         }
         break;
 
@@ -608,34 +772,60 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
         fx.bannerText = 'THREE BLOOMS';
         fx.bannerSub = ev.healed ? '+1 MASK  ·  +1,000' : 'MASKS FULL  ·  +1,000';
         fx.bannerColor = '#FFD466';
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'heal',
+          x: px + pw * 0.5,
+          y: py + ph * 0.5,
+          vx: 0,
+          vy: 0,
+          duration: 0.6,
+          frames: 13,
+          pixelSize: 2,
+          scale: 1.25,
+          facing: 1,
+          dir: 0,
+          variant: 0,
+          palette: 'gold',
+          seed: fxSeed(fx),
+          layer: 'both',
+        });
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'collect_burst',
+          x: px + pw * 0.5,
+          y: py + ph * 0.5,
+          vx: 0,
+          vy: -20,
+          duration: 0.55,
+          frames: 12,
+          pixelSize: 2,
+          scale: 1.2,
+          facing: 1,
+          dir: 0,
+          variant: 0,
+          palette: 'gold',
+          seed: fxSeed(fx),
+          layer: 'front',
+        });
         break;
 
       case 'shard':
-        fx.rings.push({
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'collect_burst',
           x: ev.x,
           y: ev.y,
-          radius: 6,
-          maxRadius: ev.isCrystal ? 48 : 34,
-          life: 0.26,
-          maxLife: 0.26,
-          color: ev.isCrystal ? '#0D9488' : '#E59500',
-          width: 2,
+          vx: 0,
+          vy: -12,
+          duration: 0.38,
+          frames: 12,
+          pixelSize: 2,
+          scale: ev.isCrystal ? 0.95 : 0.72,
+          facing: 1,
+          dir: 0,
+          variant: 0,
+          palette: ev.isCrystal ? 'cyan' : 'gold',
+          seed: fxSeed(fx),
+          layer: 'front',
         });
-        burst(
-          fx,
-          ev.x,
-          ev.y,
-          ev.isCrystal ? 12 : 8,
-          ev.isCrystal ? ['#0D9488', '#5EEAD4', '#FFFFFF'] : ['#FFD166', '#E59500', '#FFFFFF'],
-          55,
-          175,
-          2.8,
-          5.5,
-          140,
-          0,
-          -30,
-          'tri'
-        );
         if (ev.isCrystal) fx.tealFlash = Math.max(fx.tealFlash, 0.2);
         fx.texts.push({
           x: ev.x,
@@ -651,31 +841,23 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
 
       case 'drone_kill':
         fx.shakeMag = Math.max(fx.shakeMag, ev.method === 'crate' ? 11 : 7.5);
-        fx.rings.push({
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'explosion',
           x: ev.x,
           y: ev.y,
-          radius: 8,
-          maxRadius: ev.method === 'crate' ? 78 : 56,
-          life: 0.34,
-          maxLife: 0.34,
-          color: ev.method === 'crate' ? '#E59500' : '#D62839',
-          width: 2.8,
+          vx: 0,
+          vy: -10,
+          duration: 0.52,
+          frames: 13,
+          pixelSize: 2,
+          scale: ev.method === 'crate' ? 1.15 : 0.9,
+          facing: p.facing,
+          dir: 0,
+          variant: 0,
+          palette: ev.method === 'crate' ? 'fire' : 'crimson',
+          seed: fxSeed(fx),
+          layer: 'both',
         });
-        burst(
-          fx,
-          ev.x,
-          ev.y,
-          16,
-          ['#D62839', '#1C2026', '#FF4D1A', '#F4F0E6'],
-          90,
-          310,
-          3.5,
-          8.5,
-          460,
-          0,
-          -90,
-          'tri'
-        );
         fx.texts.push({
           x: ev.x,
           y: ev.y - 16,
@@ -691,31 +873,40 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
       case 'boss_hit':
         fx.shakeMag = Math.max(fx.shakeMag, ev.dmg >= 2 ? 13 : 9);
         fx.goldFlash = Math.max(fx.goldFlash, ev.dmg >= 2 ? 0.34 : 0.2);
-        fx.rings.push({
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'explosion',
           x: ev.x,
           y: ev.y,
-          radius: 16,
-          maxRadius: ev.dmg >= 2 ? 108 : 78,
-          life: 0.38,
-          maxLife: 0.38,
-          color: ev.dmg >= 2 ? '#9333EA' : '#FF4D1A',
-          width: 3.4,
+          vx: 0,
+          vy: 0,
+          duration: 0.44,
+          frames: 13,
+          pixelSize: 2,
+          scale: ev.dmg >= 2 ? 1.15 : 0.88,
+          facing: p.facing,
+          dir: 0,
+          variant: 0,
+          palette: ev.dmg >= 2 ? 'ember' : 'fire',
+          seed: fxSeed(fx),
+          layer: 'both',
         });
-        burst(
-          fx,
-          ev.x,
-          ev.y,
-          ev.dmg >= 2 ? 22 : 14,
-          ['#9333EA', '#FFD166', '#FF4D1A', '#1C2026', '#FFFFFF'],
-          95,
-          330,
-          3.5,
-          8.5,
-          440,
-          0,
-          -100,
-          'tri'
-        );
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'crit_hit',
+          x: ev.x,
+          y: ev.y,
+          vx: 0,
+          vy: 0,
+          duration: 0.34,
+          frames: 12,
+          pixelSize: 2,
+          scale: ev.dmg >= 2 ? 1.15 : 0.88,
+          facing: p.facing,
+          dir: 0,
+          variant: 0,
+          palette: 'gold',
+          seed: fxSeed(fx),
+          layer: 'front',
+        });
         fx.texts.push({
           x: ev.x,
           y: ev.y - 44,
@@ -732,55 +923,99 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
 
       case 'boss_slam':
         fx.shakeMag = Math.max(fx.shakeMag, 11 + ev.phase * 2);
-        fx.rings.push({
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'heavy_landing',
           x: ev.x,
           y: ev.y,
-          radius: 14,
-          maxRadius: 118,
-          life: 0.36,
-          maxLife: 0.36,
-          color: '#D62839',
-          width: 3.2,
+          vx: 0,
+          vy: 0,
+          duration: 0.55,
+          frames: 13,
+          pixelSize: 2,
+          scale: 1.15,
+          facing: 1,
+          dir: 0,
+          variant: 0,
+          palette: 'dust',
+          seed: fxSeed(fx),
+          layer: 'both',
         });
-        burst(
-          fx,
-          ev.x,
-          ev.y,
-          18,
-          ['#1C2026', '#E59500', '#D62839', '#C4B9A3'],
-          80,
-          290,
-          3.2,
-          7.2,
-          480,
-          0,
-          -140,
-          'rect'
-        );
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'shock_ring',
+          x: ev.x,
+          y: ev.y,
+          vx: 0,
+          vy: 0,
+          duration: 0.34,
+          frames: 7,
+          pixelSize: 2,
+          scale: 1.45,
+          facing: 1,
+          dir: 0,
+          variant: 0,
+          palette: 'crimson',
+          seed: fxSeed(fx),
+          layer: 'back',
+        });
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'debris',
+          x: ev.x,
+          y: ev.y - 4,
+          vx: 0,
+          vy: 0,
+          duration: 0.4,
+          frames: 9,
+          pixelSize: 2,
+          scale: 1.2,
+          facing: 1,
+          dir: 0,
+          variant: 0,
+          palette: 'fire',
+          seed: fxSeed(fx),
+          layer: 'both',
+        });
         break;
 
       case 'boss_charge':
         fx.shakeMag = Math.max(fx.shakeMag, 5.5);
-        burst(
-          fx,
-          ev.x - ev.dir * 34,
-          ev.y + 24,
-          12,
-          ['#FF4D1A', '#FFD166', '#9333EA'],
-          70,
-          230,
-          3,
-          6,
-          180,
-          -ev.dir * 160,
-          -50,
-          'tri'
-        );
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'dash_gust',
+          x: ev.x - ev.dir * 34,
+          y: ev.y + 20,
+          vx: -ev.dir * 35,
+          vy: -10,
+          duration: 0.28,
+          frames: 7,
+          pixelSize: 2,
+          scale: 1.25,
+          facing: ev.dir,
+          dir: 0,
+          variant: 0,
+          palette: 'fire',
+          seed: fxSeed(fx),
+          layer: 'front',
+        });
         break;
 
       case 'boss_fire':
         fx.shakeMag = Math.max(fx.shakeMag, 3.2);
-        burst(fx, ev.x, ev.y, 7, ['#9333EA', '#FF4D1A', '#FFFFFF'], 50, 160, 2.5, 5, 60, ev.dir * 90, 0, 'dot');
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'mana_burst',
+          x: ev.x,
+          y: ev.y,
+          vx: ev.dir * 30,
+          vy: 0,
+          duration: 0.32,
+          frames: 13,
+          pixelSize: 2,
+          scale: 0.7,
+          facing: ev.dir,
+          dir: 0,
+          variant: 0,
+          palette: 'silk',
+          seed: fxSeed(fx),
+          layer: 'both',
+        });
         break;
 
       case 'boss_phase':
@@ -790,15 +1025,22 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
         fx.bannerSub = ev.phase === 3 ? 'OVERDRIVE' : 'SPORE VOLLEY';
         fx.bannerColor = '#9333EA';
         fx.bannerLife = 1.45;
-        fx.rings.push({
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'mana_burst',
           x: ev.x,
           y: ev.y,
-          radius: 20,
-          maxRadius: 160,
-          life: 0.48,
-          maxLife: 0.48,
-          color: '#9333EA',
-          width: 3.6,
+          vx: 0,
+          vy: 0,
+          duration: 0.6,
+          frames: 13,
+          pixelSize: 2,
+          scale: 1.65,
+          facing: 1,
+          dir: 0,
+          variant: ev.phase,
+          palette: 'ember',
+          seed: fxSeed(fx),
+          layer: 'both',
         });
         break;
 
@@ -811,41 +1053,47 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
           : 'GATE UNLOCKED →';
         fx.bannerColor = '#0D9488';
         fx.bannerLife = 1.85;
-        fx.rings.push({
+        // Multi-cluster Sprite Fusion pixel explosion finale
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'explosion',
           x: ev.x,
           y: ev.y,
-          radius: 16,
-          maxRadius: 230,
-          life: 0.68,
-          maxLife: 0.68,
-          color: '#9333EA',
-          width: 4.5,
+          vx: 0,
+          vy: -12,
+          duration: 0.68,
+          frames: 13,
+          pixelSize: 2,
+          scale: 1.8,
+          facing: 1,
+          dir: 0,
+          variant: 0,
+          palette: 'ember',
+          seed: fxSeed(fx),
+          layer: 'both',
         });
-        fx.rings.push({
-          x: ev.x,
-          y: ev.y,
-          radius: 8,
-          maxRadius: 160,
-          life: 0.5,
-          maxLife: 0.5,
-          color: '#FFD166',
-          width: 3.2,
-        });
-        burst(
-          fx,
-          ev.x,
-          ev.y,
-          44,
-          ['#9333EA', '#FF4D1A', '#FFD166', '#1C2026', '#FFFFFF', '#0D9488'],
-          110,
-          420,
-          4.5,
-          10.5,
-          360,
-          0,
-          -160,
-          'tri'
-        );
+        for (const [ox, oy, pal] of [
+          [-26, -18, 'fire'] as const,
+          [28, -12, 'gold'] as const,
+          [0, 18, 'silk'] as const,
+        ]) {
+          spawnPixelVfx(fx.pixelVfx, {
+            kind: 'explosion',
+            x: ev.x + ox,
+            y: ev.y + oy,
+            vx: ox * 1.1,
+            vy: oy * 1.1 - 16,
+            duration: 0.58,
+            frames: 13,
+            pixelSize: 2,
+            scale: 1.25,
+            facing: 1,
+            dir: 0,
+            variant: 0,
+            palette: pal,
+            seed: fxSeed(fx),
+            layer: 'both',
+          });
+        }
         fx.texts.push({
           x: ev.x,
           y: ev.y - 48,
@@ -869,49 +1117,63 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
           : 'CHECKPOINT LOCKED';
         fx.bannerColor = '#0D9488';
         fx.bannerLife = 1.45;
-        fx.rings.push({
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'collect_burst',
           x: ev.x,
-          y: ev.y,
-          radius: 10,
-          maxRadius: 92,
-          life: 0.44,
-          maxLife: 0.44,
-          color: '#0D9488',
-          width: 2.5,
+          y: ev.y - 16,
+          vx: 0,
+          vy: -18,
+          duration: 0.5,
+          frames: 12,
+          pixelSize: 2,
+          scale: 1.15,
+          facing: 1,
+          dir: 0,
+          variant: 0,
+          palette: 'emerald',
+          seed: fxSeed(fx),
+          layer: 'front',
         });
-        burst(fx, ev.x, ev.y, 14, ['#0D9488', '#5EEAD4', '#FFD166'], 70, 220, 3, 6, 180, 0, -80, 'tri');
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'shock_ring',
+          x: ev.x,
+          y: ev.y - 16,
+          vx: 0,
+          vy: 0,
+          duration: 0.36,
+          frames: 7,
+          pixelSize: 2,
+          scale: 1.2,
+          facing: 1,
+          dir: 0,
+          variant: 0,
+          palette: 'emerald',
+          seed: fxSeed(fx),
+          layer: 'back',
+        });
         break;
 
       case 'clutch': {
         const m = ev.moment;
         const silk = m.kind === 'SILK_COMBO';
-        const accent = silk ? SKILL_COLORS[Skill.Swing] : m.intensity >= 3 ? '#FF4D1A' : '#E59500';
         fx.goldFlash = Math.max(fx.goldFlash, m.intensity >= 3 ? 0.32 : 0.2);
-        fx.rings.push({
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'collect_burst',
           x: m.x,
           y: m.y,
-          radius: 10,
-          maxRadius: m.intensity >= 3 ? 72 : 52,
-          life: 0.38,
-          maxLife: 0.38,
-          color: accent,
-          width: 2.6,
+          vx: 0,
+          vy: -14,
+          duration: 0.44,
+          frames: 12,
+          pixelSize: 2,
+          scale: m.intensity >= 3 ? 1.1 : 0.85,
+          facing: 1,
+          dir: 0,
+          variant: 0,
+          palette: silk ? 'silk' : m.intensity >= 3 ? 'crimson' : 'gold',
+          seed: fxSeed(fx),
+          layer: 'front',
         });
-        burst(
-          fx,
-          m.x,
-          m.y,
-          m.intensity >= 3 ? 14 : 9,
-          ['#FFD166', '#FF4D1A', '#FFF8E1'],
-          75,
-          230,
-          2.8,
-          5.8,
-          120,
-          0,
-          -40,
-          'tri'
-        );
         fx.texts.push({
           x: m.x,
           y: m.y - (silk ? 44 : 26),
@@ -930,46 +1192,89 @@ export function ingestSimTickFx(fx: FxState, curr: SimState, events: SimEvent[])
       case 'player_hit':
         fx.shakeMag = Math.max(fx.shakeMag, 14);
         fx.hitFlash = 0.48;
-        fx.rings.push({
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'crit_hit',
           x: ev.x,
           y: ev.y,
-          radius: 12,
-          maxRadius: 120,
-          life: 0.42,
-          maxLife: 0.42,
-          color: '#D62839',
-          width: 3.5,
+          vx: 0,
+          vy: 0,
+          duration: 0.38,
+          frames: 12,
+          pixelSize: 2,
+          scale: 1.15,
+          facing: p.facing,
+          dir: 0,
+          variant: 0,
+          palette: 'crimson',
+          seed: fxSeed(fx),
+          layer: 'front',
         });
-        burst(fx, ev.x, ev.y, 20, ['#D62839', '#FF4D1A', '#FFFFFF', '#1C2026'], 100, 340, 3.5, 8.5, 380, 0, -90, 'tri');
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'explosion',
+          x: ev.x,
+          y: ev.y,
+          vx: 0,
+          vy: 0,
+          duration: 0.42,
+          frames: 13,
+          pixelSize: 2,
+          scale: 0.9,
+          facing: 1,
+          dir: 0,
+          variant: 0,
+          palette: 'crimson',
+          seed: fxSeed(fx),
+          layer: 'both',
+        });
         break;
 
       case 'respawn':
-        fx.rings.push({
+        spawnPixelVfx(fx.pixelVfx, {
+          kind: 'blink_in',
           x: ev.x,
           y: ev.y,
-          radius: 46,
-          maxRadius: 8,
-          life: 0.26,
-          maxLife: 0.26,
-          color: '#0D9488',
-          width: 2.2,
+          vx: 0,
+          vy: 0,
+          duration: 0.48,
+          frames: 11,
+          pixelSize: 2,
+          scale: 1.1,
+          facing: 1,
+          dir: 0,
+          variant: 0,
+          palette: 'cyan',
+          seed: fxSeed(fx),
+          layer: 'both',
         });
         break;
 
       case 'victory':
         fx.shakeMag = Math.max(fx.shakeMag, 8);
         fx.goldFlash = 0.4;
-        fx.rings.push({
-          x: ev.x,
-          y: ev.y,
-          radius: 12,
-          maxRadius: 210,
-          life: 0.65,
-          maxLife: 0.65,
-          color: '#E59500',
-          width: 3.5,
-        });
-        burst(fx, ev.x, ev.y, 32, ['#FFD166', '#E59500', '#0D9488', '#FF4D1A', '#FFFFFF'], 90, 380, 4, 9, 260, 0, -140, 'tri');
+        for (const [ox, oy, pal] of [
+          [0, -18, 'gold'] as const,
+          [-32, -32, 'emerald'] as const,
+          [32, -28, 'crimson'] as const,
+          [0, -48, 'cyan'] as const,
+        ]) {
+          spawnPixelVfx(fx.pixelVfx, {
+            kind: 'collect_burst',
+            x: ev.x + ox,
+            y: ev.y + oy,
+            vx: ox * 1.4,
+            vy: -28 + oy * 0.4,
+            duration: 0.62,
+            frames: 12,
+            pixelSize: 2,
+            scale: 1.2,
+            facing: 1,
+            dir: 0,
+            variant: 0,
+            palette: pal,
+            seed: fxSeed(fx),
+            layer: 'front',
+          });
+        }
         break;
     }
   }
@@ -1076,4 +1381,6 @@ export function stepFx(
     t.y += t.vy * dt;
     t.vy *= Math.pow(0.92, dt * 60);
   }
+
+  stepPixelVfx(fx.pixelVfx, dt);
 }
